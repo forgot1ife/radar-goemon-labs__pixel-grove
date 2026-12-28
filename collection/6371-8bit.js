@@ -1,311 +1,510 @@
 window.pixelBatch("6371-8bit",[
 function(){
 const solar_garden_bollard_8bit = (() => {
-  // 太陽光充電の低い庭灯柱 8bit
-  const S = 22;
-  const PAL = {"d":"#2d3042","b":"#3585e0","o":"#ff9c2e","y":"#fff08a"};
-  const cv = document.createElement("canvas");
-  cv.width = cv.height = S;
-  const ctx = cv.getContext("2d");
-  const img = ctx.createImageData(S, S);
-  const px = new Uint32Array(img.data.buffer);
-  const P = {};
-  for (const k in PAL) {
-    const n = parseInt(PAL[k].slice(1), 16);
-    P[k] = (0xff000000 | (n >> 16) | (n & 0xff00) | ((n & 255) << 16)) >>> 0;
+  // 太陽光充電の低い庭灯柱　12fps・48コマ
+  const S = 24, N = 48;
+  const K = "#141428";
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = S;
+  const ctx = canvas.getContext("2d");
+  let g = [], post = [];
+
+  function px(x, y, c) {
+    x = Math.round(x); y = Math.round(y);
+    if (c && x >= 1 && y >= 1 && x < S - 1 && y < S - 1) g[y * S + x] = c;
   }
-  function pt(x, y, c) {
-    const xi = Math.round(x), yi = Math.round(y);
-    if (xi < 1 || yi < 1 || xi >= S - 1 || yi >= S - 1) return;
-    const v = P[c]; if (v) px[yi * S + xi] = v;
+  function box(x, y, w, h, c) {
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) px(x + i, y + j, c);
   }
-  function rect(x, y, w, h, c) {
-    const x0 = Math.round(x), y0 = Math.round(y);
-    for (let j = 0; j < Math.round(h); j++) for (let i = 0; i < Math.round(w); i++) pt(x0 + i, y0 + j, c);
-  }
-  function paint(rows, ox, oy) {
-    for (let j = 0; j < rows.length; j++) {
-      const r = rows[j];
-      for (let i = 0; i < r.length; i++) if (r[i] !== "." && r[i] !== " ") pt(ox + i, oy + j, r[i]);
+  // 重なる部品は境目にも濃い輪郭を入れて前後を分ける
+  function part(draw) {
+    const base = g;
+    g = new Array(S * S).fill("");
+    draw();
+    const top = g;
+    g = base;
+    for (let i = S; i < S * S - S; i++) {
+      if (top[i]) g[i] = top[i];
+      else if (g[i] && (top[i - 1] || top[i + 1] || top[i - S] || top[i + S])) g[i] = K;
     }
   }
-  function disc(cx, cy, r, c) {
-    for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++)
-      for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++)
-        if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r + 0.1) pt(x, y, typeof c === "function" ? c(x, y) : c);
+  function dot(x, y, c) {
+    post.push([Math.round(x), Math.round(y), c]);
   }
-  function oval(cx, cy, rx, ry, c) {
-    for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++)
-      for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) {
-        const u = (x - cx) / rx, v = (y - cy) / ry;
-        if (u * u + v * v <= 1.02) pt(x, y, typeof c === "function" ? c(x, y, u, v) : c);
+  function flush() {
+    ctx.clearRect(0, 0, S, S);
+    const out = g.slice();
+    for (let i = S; i < S * S - S; i++) {
+      if (!g[i] && (g[i - 1] || g[i + 1] || g[i - S] || g[i + S])) out[i] = K;
+    }
+    for (const [x, y, c] of post) if (x >= 1 && y >= 1 && x < S - 1 && y < S - 1) out[y * S + x] = c;
+    for (let i = 0; i < S * S; i++) {
+      if (!out[i]) continue;
+      ctx.fillStyle = out[i];
+      ctx.fillRect(i % S, Math.floor(i / S), 1, 1);
+    }
+  }
+
+  function scene(f) {
+    const glow = (Math.sin(f / 48 * Math.PI * 4 - Math.PI / 2) + 1) / 2;
+    part(() => {
+      box(10, 14, 4, 5, "#4a4c6c"); box(10, 14, 1, 5, "#8488ac"); box(13, 14, 1, 5, "#30304c");
+      box(8, 19, 8, 2, "#4a4c6c"); box(8, 19, 7, 1, "#70749a");
+    });
+    part(() => {
+      box(8, 8, 8, 6, glow > 0.5 ? "#ffb42c" : "#f08420");
+      box(10, 9, 4, 4, glow > 0.5 ? "#fff6b8" : "#ffd054");
+      if (glow > 0.8) box(11, 10, 2, 2, "#ffffff");
+      box(8, 8, 1, 6, "#4a4c6c"); box(15, 8, 1, 6, "#30304c");
+      box(8, 13, 8, 1, "#4a4c6c");
+    });
+    part(() => {
+      box(8, 3, 8, 2, "#2c78e4");
+      box(6, 5, 12, 2, "#2c2e48");
+      box(7, 5, 10, 1, "#60648c");
+      px(10, 3, "#1c4ca0"); px(10, 4, "#1c4ca0"); px(13, 3, "#1c4ca0"); px(13, 4, "#1c4ca0");
+      const gx = 8 + Math.floor((f % 24) / 2);
+      if (gx < 16) { px(gx, 3, "#e8fbff"); px(gx - 1, 4, "#8cd4ff"); }
+    });
+    // 広がる橙の光
+    const r = Math.round(glow * 2);
+    for (const d of [-1, 1]) {
+      const x = d < 0 ? 6 : 17;
+      for (let k = 0; k <= r; k++) {
+        dot(x + d * k * 1.4, 10, "#ff9c20");
+        dot(x + d * k * 1.4, 8 - k, "#ffc44c");
+        dot(x + d * k * 1.4, 12 + k, "#ffc44c");
       }
+    }
+    for (const [x, h] of [[4, 2], [5, 3], [6, 1], [17, 2], [19, 3], [18, 1]]) {
+      for (let j = 0; j < h; j++) dot(x + (j === 2 && f % 24 < 12 ? 1 : 0), 21 - j, j ? "#48a83c" : "#2c703c");
+    }
   }
-  function line(x0, y0, x1, y1, c) {
-    const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 1.5));
-    for (let i = 0; i <= n; i++) pt(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, c);
-  }
-  const drawFrame = function(frame) {
-      const g = Math.sin((frame % 48) / 48 * Math.PI * 2) > 0;
-      rect(8, 17, 6, 2, 'd'); rect(10, 12, 2, 5, 'd');
-      rect(9, 6, 4, 6, g ? 'y' : 'o');
-      rect(6, 3, 10, 3, 'd'); rect(7, 4, 8, 1, 'b');
-    };
+
   return function(frame = 0) {
-    px.fill(0);
-    drawFrame(frame | 0);
-    ctx.putImageData(img, 0, 0);
-    return cv;
+    const f = ((Math.floor(frame) % N) + N) % N;
+    g = new Array(S * S).fill("");
+    post = [];
+    scene(f);
+    flush();
+    return canvas;
   };
 })();
 return solar_garden_bollard_8bit;
 },
 function(){
 const autumn_mountain_ropeway_8bit = (() => {
-  // 紅葉の谷を渡るゴンドラ 8bit
-  const S = 22;
-  const PAL = {"s":"#9ed0eb","m":"#b83e22","o":"#e67824","y":"#f5be35","r":"#d92e36","d":"#2d2938"};
-  const cv = document.createElement("canvas");
-  cv.width = cv.height = S;
-  const ctx = cv.getContext("2d");
-  const img = ctx.createImageData(S, S);
-  const px = new Uint32Array(img.data.buffer);
-  const P = {};
-  for (const k in PAL) {
-    const n = parseInt(PAL[k].slice(1), 16);
-    P[k] = (0xff000000 | (n >> 16) | (n & 0xff00) | ((n & 255) << 16)) >>> 0;
+  // 紅葉の谷を渡るゴンドラ　12fps・48コマ
+  const S = 24, N = 48;
+  const K = "#2a1830";
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = S;
+  const ctx = canvas.getContext("2d");
+  let g = [], post = [];
+
+  function px(x, y, c) {
+    x = Math.round(x); y = Math.round(y);
+    if (c && x >= 1 && y >= 1 && x < S - 1 && y < S - 1) g[y * S + x] = c;
   }
-  function pt(x, y, c) {
-    const xi = Math.round(x), yi = Math.round(y);
-    if (xi < 1 || yi < 1 || xi >= S - 1 || yi >= S - 1) return;
-    const v = P[c]; if (v) px[yi * S + xi] = v;
+  function box(x, y, w, h, c) {
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) px(x + i, y + j, c);
   }
-  function rect(x, y, w, h, c) {
-    const x0 = Math.round(x), y0 = Math.round(y);
-    for (let j = 0; j < Math.round(h); j++) for (let i = 0; i < Math.round(w); i++) pt(x0 + i, y0 + j, c);
-  }
-  function paint(rows, ox, oy) {
-    for (let j = 0; j < rows.length; j++) {
-      const r = rows[j];
-      for (let i = 0; i < r.length; i++) if (r[i] !== "." && r[i] !== " ") pt(ox + i, oy + j, r[i]);
+  // 重なる部品は境目にも濃い輪郭を入れて前後を分ける
+  function part(draw) {
+    const base = g;
+    g = new Array(S * S).fill("");
+    draw();
+    const top = g;
+    g = base;
+    for (let i = S; i < S * S - S; i++) {
+      if (top[i]) g[i] = top[i];
+      else if (g[i] && (top[i - 1] || top[i + 1] || top[i - S] || top[i + S])) g[i] = K;
     }
   }
-  function disc(cx, cy, r, c) {
-    for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++)
-      for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++)
-        if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r + 0.1) pt(x, y, typeof c === "function" ? c(x, y) : c);
+  function flush() {
+    ctx.clearRect(0, 0, S, S);
+    const out = g.slice();
+    for (let i = S; i < S * S - S; i++) {
+      if (!g[i] && (g[i - 1] || g[i + 1] || g[i - S] || g[i + S])) out[i] = K;
+    }
+    for (const [x, y, c] of post) if (x >= 1 && y >= 1 && x < S - 1 && y < S - 1) out[y * S + x] = c;
+    for (let i = 0; i < S * S; i++) {
+      if (!out[i]) continue;
+      ctx.fillStyle = out[i];
+      ctx.fillRect(i % S, Math.floor(i / S), 1, 1);
+    }
   }
-  function oval(cx, cy, rx, ry, c) {
-    for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++)
-      for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) {
-        const u = (x - cx) / rx, v = (y - cy) / ry;
-        if (u * u + v * v <= 1.02) pt(x, y, typeof c === "function" ? c(x, y, u, v) : c);
+
+  function scene(f) {
+    part(() => {
+      for (let y = 3; y <= 20; y++) {
+        for (let x = 3; x <= 20; x++) {
+          if ((x === 3 || x === 20) && (y === 3 || y === 20)) continue;
+          let col = y < 8 ? "#6cbcf4" : "#b4e4fc";
+          const far = 11 + Math.round(Math.abs(x - 14) * 0.6);
+          if (y >= far) col = y === far ? "#a8a0d0" : "#8c80b8";
+          const left = 11 + Math.round((x - 3) * 0.75), right = 13 + Math.round((20 - x) * 0.7);
+          const h = Math.min(left, right);
+          if (y >= h) {
+            const k = (Math.floor((x + (y % 4 < 2 ? 0 : 1)) / 2) + Math.floor(y / 2) * 2) % 3;
+            col = ["#e8482c", "#f8a024", "#c42c34"][k];
+            if (y === h) col = "#ffd040";
+          }
+          if (y >= 19 && x > 8 && x < 16) col = y === 19 ? "#8ce0f8" : "#3c94d8";
+          px(x, y, col);
+        }
       }
+    });
+    // ロープと赤いゴンドラ
+    const cable = (x) => Math.round(8 - (x - 3) * 0.22);
+    for (let x = 3; x <= 20; x++) px(x, cable(x), "#3c2c48");
+    const gx = (10 + Math.floor(f / 2)) % 24;
+    const x0 = gx - 2, cy = cable(Math.max(3, Math.min(20, x0 + 2)));
+    const car = ["..K..", "..K..", "rrrrr", "rwRwr", "rwRwr", "RRRRR"];
+    car.forEach((row, j) => {
+      for (let i = 0; i < 5; i++) {
+        const x = x0 + i;
+        if (x < 3 || x > 20 || row[i] === ".") continue;
+        px(x, cy + j + 1, { K: "#2a1830", r: "#ff5048", w: "#fff4c8", R: "#c81c30" }[row[i]]);
+      }
+    });
+    for (let i = -1; i <= 5; i++) {
+      const x = x0 + i;
+      if (x < 3 || x > 20) continue;
+      if (i === -1 || i === 5) box(x, cy + 3, 1, 4, "#2a1830");
+      else px(x, cy + 7, "#2a1830");
+    }
+    // 舞う紅葉
+    for (let k = 0; k < 3; k++) {
+      const t = (f + k * 16) % 48;
+      const x = [5, 17, 10][k] + Math.round(Math.sin(t / 4 + k) * 1.4), y = 3 + Math.floor(t * 17 / 48);
+      if (x > 3 && x < 19) { px(x, y, "#e82c20"); px(x + 1, y, "#ffd040"); px(x, y + 1, "#8c1c24"); }
+    }
   }
-  function line(x0, y0, x1, y1, c) {
-    const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 1.5));
-    for (let i = 0; i <= n; i++) pt(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, c);
-  }
-  const drawFrame = function(frame) {
-      const t = (frame % 48) / 48;
-      rect(2, 2, 18, 18, 's'); rect(2, 11, 18, 9, 'm');
-      rect(2, 14, 18, 6, 'o'); rect(6, 13, 6, 3, 'y');
-      line(2, 7, 19, 4, 'd');
-      const gx = Math.round(4 + t * 12), gy = Math.round(7 - t * 2);
-      pt(gx, gy + 1, 'd'); rect(gx - 1, gy + 2, 3, 3, 'r');
-    };
+
   return function(frame = 0) {
-    px.fill(0);
-    drawFrame(frame | 0);
-    ctx.putImageData(img, 0, 0);
-    return cv;
+    const f = ((Math.floor(frame) % N) + N) % N;
+    g = new Array(S * S).fill("");
+    post = [];
+    scene(f);
+    flush();
+    return canvas;
   };
 })();
 return autumn_mountain_ropeway_8bit;
 },
 function(){
 const ice_crystal_bridge_8bit = (() => {
-  // 透き通る氷結晶の細橋 8bit
-  const S = 22;
-  const PAL = {"b":"#2d82d9","c":"#6ec4ff","w":"#ffffff"};
-  const cv = document.createElement("canvas");
-  cv.width = cv.height = S;
-  const ctx = cv.getContext("2d");
-  const img = ctx.createImageData(S, S);
-  const px = new Uint32Array(img.data.buffer);
-  const P = {};
-  for (const k in PAL) {
-    const n = parseInt(PAL[k].slice(1), 16);
-    P[k] = (0xff000000 | (n >> 16) | (n & 0xff00) | ((n & 255) << 16)) >>> 0;
+  // 透き通る氷結晶の細橋　12fps・48コマ
+  const S = 24, N = 48;
+  const K = "#10265c";
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = S;
+  const ctx = canvas.getContext("2d");
+  let g = [], post = [];
+
+  function px(x, y, c) {
+    x = Math.round(x); y = Math.round(y);
+    if (c && x >= 1 && y >= 1 && x < S - 1 && y < S - 1) g[y * S + x] = c;
   }
-  function pt(x, y, c) {
-    const xi = Math.round(x), yi = Math.round(y);
-    if (xi < 1 || yi < 1 || xi >= S - 1 || yi >= S - 1) return;
-    const v = P[c]; if (v) px[yi * S + xi] = v;
+  function box(x, y, w, h, c) {
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) px(x + i, y + j, c);
   }
-  function rect(x, y, w, h, c) {
-    const x0 = Math.round(x), y0 = Math.round(y);
-    for (let j = 0; j < Math.round(h); j++) for (let i = 0; i < Math.round(w); i++) pt(x0 + i, y0 + j, c);
-  }
-  function paint(rows, ox, oy) {
-    for (let j = 0; j < rows.length; j++) {
-      const r = rows[j];
-      for (let i = 0; i < r.length; i++) if (r[i] !== "." && r[i] !== " ") pt(ox + i, oy + j, r[i]);
+  // 重なる部品は境目にも濃い輪郭を入れて前後を分ける
+  function part(draw) {
+    const base = g;
+    g = new Array(S * S).fill("");
+    draw();
+    const top = g;
+    g = base;
+    for (let i = S; i < S * S - S; i++) {
+      if (top[i]) g[i] = top[i];
+      else if (g[i] && (top[i - 1] || top[i + 1] || top[i - S] || top[i + S])) g[i] = K;
     }
   }
-  function disc(cx, cy, r, c) {
-    for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++)
-      for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++)
-        if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r + 0.1) pt(x, y, typeof c === "function" ? c(x, y) : c);
+  function dot(x, y, c) {
+    post.push([Math.round(x), Math.round(y), c]);
   }
-  function oval(cx, cy, rx, ry, c) {
-    for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++)
-      for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) {
-        const u = (x - cx) / rx, v = (y - cy) / ry;
-        if (u * u + v * v <= 1.02) pt(x, y, typeof c === "function" ? c(x, y, u, v) : c);
+  function spark(x, y, r, c) {
+    dot(x, y, "#ffffff");
+    for (let k = 1; k <= r; k++) {
+      dot(x - k, y, c); dot(x + k, y, c); dot(x, y - k, c); dot(x, y + k, c);
+    }
+  }
+  function flush() {
+    ctx.clearRect(0, 0, S, S);
+    const out = g.slice();
+    for (let i = S; i < S * S - S; i++) {
+      if (!g[i] && (g[i - 1] || g[i + 1] || g[i - S] || g[i + S])) out[i] = K;
+    }
+    for (const [x, y, c] of post) if (x >= 1 && y >= 1 && x < S - 1 && y < S - 1) out[y * S + x] = c;
+    for (let i = 0; i < S * S; i++) {
+      if (!out[i]) continue;
+      ctx.fillStyle = out[i];
+      ctx.fillRect(i % S, Math.floor(i / S), 1, 1);
+    }
+  }
+
+  function scene(f) {
+    const topY = (x) => Math.round(8 + ((x - 11.5) / 8.5) ** 2 * 6);
+    part(() => {
+      for (let x = 3; x <= 20; x++) {
+        const y = topY(x);
+        px(x, y, "#f0feff");
+        px(x, y + 1, (x + 1) % 4 < 2 ? "#a0ecff" : "#68ccfc");
+        px(x, y + 2, (x + 2) % 5 < 2 ? "#68ccfc" : "#2c80e0");
+        px(x, y + 3, "#1c50b0");
       }
-  }
-  function line(x0, y0, x1, y1, c) {
-    const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 1.5));
-    for (let i = 0; i <= n; i++) pt(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, c);
-  }
-  const drawFrame = function(frame) {
-      const t = Math.round((frame % 48) / 4);
-      for (let x = 2; x <= 19; x++) {
-        const u = (x - 10.5) / 8.5, y = Math.round(12 - (1 - u * u) * 4);
-        pt(x, y, 'w'); pt(x, y + 1, 'c'); pt(x, y + 2, 'b');
-        if (x % 4 === 0 && Math.abs(x - 10.5) > 2) rect(x, y + 3, 1, 3, 'c');
+      // 垂れる氷柱と橋脚
+      for (const [x, len] of [[7, 3], [10, 5], [13, 3], [16, 2]]) {
+        const y = topY(x) + 4;
+        for (let j = 0; j < len; j++) {
+          px(x, y + j, j < len - 1 ? "#68ccfc" : "#c8f6ff");
+          if (j < len - 2) px(x + 1, y + j, "#1c50b0");
+        }
       }
-      pt(3 + (t % 14), 6 + (t & 1), 'w');
-    };
+      box(3, 17, 3, 4, "#2c80e0"); box(3, 17, 1, 4, "#a0ecff");
+      box(18, 17, 3, 4, "#1c50b0"); box(18, 17, 1, 4, "#68ccfc");
+    });
+    // 結晶の角
+    part(() => {
+      for (const [x, h] of [[4, 3], [19, 3]]) {
+        const y = topY(x);
+        box(x, y - h, 1, h, "#c8f6ff");
+        box(x - 1, y - h + 1, 3, h - 1, "#68ccfc");
+        px(x, y - h + 1, "#ffffff");
+      }
+    });
+    // 流れる冷気
+    for (let k = 0; k < 6; k++) {
+      const x = 3 + (Math.floor(f * 3 / 8) + k * 3) % 18;
+      const y = topY(x) - 2 - (k % 2);
+      dot(x, y, k % 2 ? "#3ca8f0" : "#7cd0ff");
+      dot(x - 1, y, "#b4e8ff");
+    }
+    const t = f % 24;
+    if (t < 8) spark(9, 4, t > 1 && t < 6 ? 2 : 1, "#3ca8f0");
+    else if (t >= 12 && t < 20) spark(15, 4, t > 13 && t < 18 ? 2 : 1, "#3ca8f0");
+    else dot(12, 4, "#3ca8f0");
+  }
+
   return function(frame = 0) {
-    px.fill(0);
-    drawFrame(frame | 0);
-    ctx.putImageData(img, 0, 0);
-    return cv;
+    const f = ((Math.floor(frame) % N) + N) % N;
+    g = new Array(S * S).fill("");
+    post = [];
+    scene(f);
+    flush();
+    return canvas;
   };
 })();
 return ice_crystal_bridge_8bit;
 },
 function(){
 const quilted_puffer_mittens_8bit = (() => {
-  // 中綿入りのぷっくり手袋 8bit
-  const S = 22;
-  const PAL = {"r":"#e03e44","d":"#8a1c28","w":"#ffffff"};
-  const cv = document.createElement("canvas");
-  cv.width = cv.height = S;
-  const ctx = cv.getContext("2d");
-  const img = ctx.createImageData(S, S);
-  const px = new Uint32Array(img.data.buffer);
-  const P = {};
-  for (const k in PAL) {
-    const n = parseInt(PAL[k].slice(1), 16);
-    P[k] = (0xff000000 | (n >> 16) | (n & 0xff00) | ((n & 255) << 16)) >>> 0;
+  // 中綿入りのぷっくり手袋　12fps・48コマ
+  const S = 24, N = 48;
+  const K = "#3a1020";
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = S;
+  const ctx = canvas.getContext("2d");
+  let g = [], post = [];
+
+  function px(x, y, c) {
+    x = Math.round(x); y = Math.round(y);
+    if (c && x >= 1 && y >= 1 && x < S - 1 && y < S - 1) g[y * S + x] = c;
   }
-  function pt(x, y, c) {
-    const xi = Math.round(x), yi = Math.round(y);
-    if (xi < 1 || yi < 1 || xi >= S - 1 || yi >= S - 1) return;
-    const v = P[c]; if (v) px[yi * S + xi] = v;
+  function art(x, y, rows, pal) {
+    rows.forEach((row, j) => {
+      for (let i = 0; i < row.length; i++) px(x + i, y + j, pal[row[i]]);
+    });
   }
-  function rect(x, y, w, h, c) {
-    const x0 = Math.round(x), y0 = Math.round(y);
-    for (let j = 0; j < Math.round(h); j++) for (let i = 0; i < Math.round(w); i++) pt(x0 + i, y0 + j, c);
-  }
-  function paint(rows, ox, oy) {
-    for (let j = 0; j < rows.length; j++) {
-      const r = rows[j];
-      for (let i = 0; i < r.length; i++) if (r[i] !== "." && r[i] !== " ") pt(ox + i, oy + j, r[i]);
+  // 重なる部品は境目にも濃い輪郭を入れて前後を分ける
+  function part(draw) {
+    const base = g;
+    g = new Array(S * S).fill("");
+    draw();
+    const top = g;
+    g = base;
+    for (let i = S; i < S * S - S; i++) {
+      if (top[i]) g[i] = top[i];
+      else if (g[i] && (top[i - 1] || top[i + 1] || top[i - S] || top[i + S])) g[i] = K;
     }
   }
-  function disc(cx, cy, r, c) {
-    for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++)
-      for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++)
-        if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r + 0.1) pt(x, y, typeof c === "function" ? c(x, y) : c);
+  function dot(x, y, c) {
+    post.push([Math.round(x), Math.round(y), c]);
   }
-  function oval(cx, cy, rx, ry, c) {
-    for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++)
-      for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) {
-        const u = (x - cx) / rx, v = (y - cy) / ry;
-        if (u * u + v * v <= 1.02) pt(x, y, typeof c === "function" ? c(x, y, u, v) : c);
-      }
+  function flush() {
+    ctx.clearRect(0, 0, S, S);
+    const out = g.slice();
+    for (let i = S; i < S * S - S; i++) {
+      if (!g[i] && (g[i - 1] || g[i + 1] || g[i - S] || g[i + S])) out[i] = K;
+    }
+    for (const [x, y, c] of post) if (x >= 1 && y >= 1 && x < S - 1 && y < S - 1) out[y * S + x] = c;
+    for (let i = 0; i < S * S; i++) {
+      if (!out[i]) continue;
+      ctx.fillStyle = out[i];
+      ctx.fillRect(i % S, Math.floor(i / S), 1, 1);
+    }
   }
-  function line(x0, y0, x1, y1, c) {
-    const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 1.5));
-    for (let i = 0; i <= n; i++) pt(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, c);
+
+  function scene(f) {
+    const s = Math.sin(f / 24 * Math.PI * 2);
+    const l = Math.round(s), r = Math.round(-s);
+    const rows = [
+      "....rrr.",
+      "...rhhrr",
+      "..rhrdrr",
+      "..rrdrdr",
+      "..rdrrrd",
+      "hr.rdrdr",
+      "rhrrrdrr",
+      "rrrrdrdr",
+      ".rrdrrrd",
+      "..rrdrdr",
+      "..wwwwww",
+      ".wwwswww",
+      "..wswwsw"
+    ];
+    const pal = { r: "#e82c40", h: "#ff8a80", d: "#a81034", w: "#fffaf2", s: "#d4cce0" };
+    part(() => { art(3, 7 + l, rows, pal); });
+    part(() => { art(13, 7 + r, rows.map(row => row.split("").reverse().join("")), pal); });
+    // ぬくもりのハート
+    const y = 2 + (f % 24 < 12 ? 0 : 1);
+    art_post([".p.p.", "pwppp", ".ppp.", "..p.."], 9, y, { p: "#e8385c", w: "#ffc0cc" });
+    function art_post(shape, x0, y0, col) {
+      shape.forEach((row, j) => {
+        for (let i = 0; i < row.length; i++) if (col[row[i]]) dot(x0 + i, y0 + j, col[row[i]]);
+      });
+    }
   }
-  const drawFrame = function(frame) {
-      const s = Math.round(Math.sin((frame % 48) / 48 * Math.PI * 2) * 0.6);
-      line(6, 3, 16, 3, 'w');
-      oval(7, 11 + s, 3.6, 5.2, 'r'); rect(4, 16 + s, 6, 2, 'w'); pt(10, 12 + s, 'd');
-      oval(15, 11 - s, 3.6, 5.2, 'r'); rect(12, 16 - s, 6, 2, 'w'); pt(12, 12 - s, 'd');
-    };
+
   return function(frame = 0) {
-    px.fill(0);
-    drawFrame(frame | 0);
-    ctx.putImageData(img, 0, 0);
-    return cv;
+    const f = ((Math.floor(frame) % N) + N) % N;
+    g = new Array(S * S).fill("");
+    post = [];
+    scene(f);
+    flush();
+    return canvas;
   };
 })();
 return quilted_puffer_mittens_8bit;
 },
 function(){
 const iced_yuzu_honey_tea_8bit = (() => {
-  // 輪切りゆずの蜂蜜アイス茶 8bit
-  const S = 22;
-  const PAL = {"g":"#c8e4f5","w":"#ffffff","t":"#e0a21c","y":"#ffe44d"};
-  const cv = document.createElement("canvas");
-  cv.width = cv.height = S;
-  const ctx = cv.getContext("2d");
-  const img = ctx.createImageData(S, S);
-  const px = new Uint32Array(img.data.buffer);
-  const P = {};
-  for (const k in PAL) {
-    const n = parseInt(PAL[k].slice(1), 16);
-    P[k] = (0xff000000 | (n >> 16) | (n & 0xff00) | ((n & 255) << 16)) >>> 0;
+  // 輪切りゆずの蜂蜜アイス茶　12fps・48コマ
+  const S = 24, N = 48;
+  const K = "#2a1c38";
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = S;
+  const ctx = canvas.getContext("2d");
+  let g = [], post = [];
+
+  function px(x, y, c) {
+    x = Math.round(x); y = Math.round(y);
+    if (c && x >= 1 && y >= 1 && x < S - 1 && y < S - 1) g[y * S + x] = c;
   }
-  function pt(x, y, c) {
-    const xi = Math.round(x), yi = Math.round(y);
-    if (xi < 1 || yi < 1 || xi >= S - 1 || yi >= S - 1) return;
-    const v = P[c]; if (v) px[yi * S + xi] = v;
-  }
-  function rect(x, y, w, h, c) {
-    const x0 = Math.round(x), y0 = Math.round(y);
-    for (let j = 0; j < Math.round(h); j++) for (let i = 0; i < Math.round(w); i++) pt(x0 + i, y0 + j, c);
-  }
-  function paint(rows, ox, oy) {
-    for (let j = 0; j < rows.length; j++) {
-      const r = rows[j];
-      for (let i = 0; i < r.length; i++) if (r[i] !== "." && r[i] !== " ") pt(ox + i, oy + j, r[i]);
-    }
-  }
-  function disc(cx, cy, r, c) {
-    for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++)
-      for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++)
-        if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r + 0.1) pt(x, y, typeof c === "function" ? c(x, y) : c);
-  }
-  function oval(cx, cy, rx, ry, c) {
-    for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++)
-      for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) {
-        const u = (x - cx) / rx, v = (y - cy) / ry;
-        if (u * u + v * v <= 1.02) pt(x, y, typeof c === "function" ? c(x, y, u, v) : c);
-      }
+  function box(x, y, w, h, c) {
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) px(x + i, y + j, c);
   }
   function line(x0, y0, x1, y1, c) {
-    const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 1.5));
-    for (let i = 0; i <= n; i++) pt(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, c);
+    const n = Math.max(1, Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0))));
+    for (let i = 0; i <= n; i++) px(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, c);
   }
-  const drawFrame = function(frame) {
-      const b = Math.round(Math.sin((frame % 48) / 48 * Math.PI * 2) * 0.7);
-      line(11, 7, 15, 2, 'w');
-      rect(6, 5, 10, 14, 'g'); rect(7, 7, 8, 10, 't'); rect(6, 5, 1, 14, 'w');
-      disc(10, 11 + b, 2.5, 'y'); pt(10, 11 + b, 'w');
-      pt(13, 15 - b, 'w');
-    };
+  function art(x, y, rows, pal) {
+    rows.forEach((row, j) => {
+      for (let i = 0; i < row.length; i++) px(x + i, y + j, pal[row[i]]);
+    });
+  }
+  // 重なる部品は境目にも濃い輪郭を入れて前後を分ける
+  function part(draw) {
+    const base = g;
+    g = new Array(S * S).fill("");
+    draw();
+    const top = g;
+    g = base;
+    for (let i = S; i < S * S - S; i++) {
+      if (top[i]) g[i] = top[i];
+      else if (g[i] && (top[i - 1] || top[i + 1] || top[i - S] || top[i + S])) g[i] = K;
+    }
+  }
+  function dot(x, y, c) {
+    post.push([Math.round(x), Math.round(y), c]);
+  }
+  function spark(x, y, r, c) {
+    dot(x, y, "#ffffff");
+    for (let k = 1; k <= r; k++) {
+      dot(x - k, y, c); dot(x + k, y, c); dot(x, y - k, c); dot(x, y + k, c);
+    }
+  }
+  function flush() {
+    ctx.clearRect(0, 0, S, S);
+    const out = g.slice();
+    for (let i = S; i < S * S - S; i++) {
+      if (!g[i] && (g[i - 1] || g[i + 1] || g[i - S] || g[i + S])) out[i] = K;
+    }
+    for (const [x, y, c] of post) if (x >= 1 && y >= 1 && x < S - 1 && y < S - 1) out[y * S + x] = c;
+    for (let i = 0; i < S * S; i++) {
+      if (!out[i]) continue;
+      ctx.fillStyle = out[i];
+      ctx.fillRect(i % S, Math.floor(i / S), 1, 1);
+    }
+  }
+
+  function scene(f) {
+    const bob = Math.round(Math.sin(f / 24 * Math.PI * 2));
+    part(() => {
+      line(14, 8, 17, 2, "#48c4a0"); line(15, 8, 18, 2, "#2c8c7c");
+    });
+    part(() => {
+      for (let y = 6; y <= 20; y++) {
+        const in1 = y > 15 ? 1 : 0;
+        const a = 5 + in1, b = 18 - in1;
+        for (let x = a; x <= b; x++) {
+          let col = y < 8 ? "#e4f6ff" : x > b - 3 ? "#d88414" : y > 16 ? "#f0a018" : "#ffc22c";
+          if (x === a || x === b) col = "#c4e8fc";
+          if (y === 20) col = "#a4ccec";
+          if (y === 8) col = "#ffe070";
+          px(x, y, col);
+        }
+      }
+      box(5, 6, 14, 1, "#ffffff");
+    });
+    // ストローは液面の下にも透ける
+    px(14, 8, "#48c4a0"); px(13, 9, "#d4b83c"); px(13, 10, "#d4b83c");
+    // ゆずの輪切り
+    part(() => {
+      art(7, 10 + bob, [
+        "..yyy..",
+        ".ywwwy.",
+        "ywYwYwy",
+        "ywwowwy",
+        "ywYwYwy",
+        ".ywwwy.",
+        "..yyy.."
+      ], { y: "#ffe428", w: "#fffce0", Y: "#ffd23c", o: "#fff4a0" });
+    });
+    // 氷
+    part(() => {
+      box(13, 14 - bob, 4, 4, "#d8f4ff");
+      box(13, 14 - bob, 3, 1, "#ffffff"); box(13, 14 - bob, 1, 3, "#ffffff");
+      box(14, 17 - bob, 3, 1, "#90c8ec");
+    });
+    box(6, 10, 1, 5, "#fff6c0");
+    for (const [x, k] of [[8, 0], [15, 9], [11, 17]]) {
+      const t = (f + k) % 24;
+      const y = 19 - Math.floor(t / 2.4);
+      if (y >= 10) px(x + (t % 8 < 4 ? 0 : 1), y, "#fffbe0");
+    }
+    if (f % 24 < 8) spark(3, 5, f % 24 > 1 && f % 24 < 6 ? 2 : 1, "#ffac20");
+  }
+
   return function(frame = 0) {
-    px.fill(0);
-    drawFrame(frame | 0);
-    ctx.putImageData(img, 0, 0);
-    return cv;
+    const f = ((Math.floor(frame) % N) + N) % N;
+    g = new Array(S * S).fill("");
+    post = [];
+    scene(f);
+    flush();
+    return canvas;
   };
 })();
 return iced_yuzu_honey_tea_8bit;

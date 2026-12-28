@@ -1,1272 +1,2023 @@
 window.pixelBatch("6371-iso",[
 function(){
 const solar_garden_bollard_iso = (() => {
-  // 太陽光充電の低い庭灯柱 iso (2:1 isometric 3D projection, 80px)
-  const S = 80;
-  const W = 72;
-  const DEPTH = 8;
-  const SCALE = 0.92;
-  const PAL = {"K":"#14151e","d0":"#202230","d1":"#3d4157","d2":"#6a708c","b0":"#163d8a","b1":"#3585e0","b2":"#a4dfff","o0":"#c95c14","o1":"#ff9c2e","o2":"#ffe878","o3":"#fffce0"};
-  const cv = document.createElement("canvas");
-  cv.width = cv.height = S;
-  const ctx = cv.getContext("2d");
-  const img = ctx.createImageData(S, S);
+  // 太陽光充電の低い庭灯柱　12fps・48コマ（アイソメトリック立体）
+  // 2:1アイソメ投影。画面の1点ごとに視線(1,1,1)を飛ばし、立体との交点で上面・左面・右面の明暗を決める。
+  const size = 80, N = 48;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  const img = ctx.createImageData(size, size);
   const px = new Uint32Array(img.data.buffer);
-  const front = new Uint32Array(W * W);
-  const P = {};
-  for (const k in PAL) {
-    const n = parseInt(PAL[k].slice(1), 16);
-    P[k] = (0xff000000 | (n >> 16) | (n & 0xff00) | ((n & 255) << 16)) >>> 0;
+  const len = size * size;
+  const col = new Uint32Array(len), lin = new Uint32Array(len), buf = new Uint32Array(len);
+  const dep = new Float32Array(len), oid = new Int16Array(len), hard = new Uint8Array(len);
+  let OX = 40, OY = 52, MIRROR = false, K = 1; // K：画面への拡大率
+
+  function rgb(h) { const n = parseInt(h.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255]; }
+  function pack(c) { return (0xff000000 | (Math.round(c[2]) << 16) | (Math.round(c[1]) << 8) | Math.round(c[0])) >>> 0; }
+  function mix(a, b, k) { return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]; }
+  function hx(h) { return pack(rgb(h)); }
+  // 基準色から5段階（暗→明）の色の階段を作る。影は紫寄り・光は暖色寄りに振る
+  function ramp(h, dk) {
+    const b = rgb(h), d = dk === undefined ? 0.5 : dk, D = [52, 18, 58], L = [255, 248, 224];
+    return [mix(b, D, d), mix(b, D, d * 0.48), b, mix(b, L, 0.24), mix(b, L, 0.55)].map(pack);
   }
-  const B4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
-  function bayer(x, y) { return B4[((y & 3) << 2) | (x & 3)] / 16; }
-  function h2(x, y) {
-    let h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263);
-    h = Math.imul(h ^ (h >>> 13), 1274126177);
-    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+  function flat(h) { const c = hx(h); return [c, c, c, c, c]; }
+  const OUT = hx("#251728"), WHITE = hx("#ffffff"), MIST = hx("#f4f6ff"), MISTL = hx("#968db3");
+
+  function Rz(a) { const c = Math.cos(a), s = Math.sin(a); return [c, -s, 0, s, c, 0, 0, 0, 1]; }
+  function Rx(a) { const c = Math.cos(a), s = Math.sin(a); return [1, 0, 0, 0, c, -s, 0, s, c]; }
+  function Ry(a) { const c = Math.cos(a), s = Math.sin(a); return [c, 0, s, 0, 1, 0, -s, 0, c]; }
+  function mul(A, B) {
+    const o = [];
+    for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) o.push(A[r * 3] * B[c] + A[r * 3 + 1] * B[3 + c] + A[r * 3 + 2] * B[6 + c]);
+    return o;
   }
-  function col(c) { return typeof c === "number" ? c : P[c] || 0; }
-  function pt(x, y, c) {
-    const xi = Math.round(x), yi = Math.round(y);
-    if (xi < 1 || yi < 1 || xi >= W - 1 || yi >= W - 1) return;
-    const v = col(c); if (v) front[yi * W + xi] = v;
-  }
-  function get(x, y) {
-    const xi = Math.round(x), yi = Math.round(y);
-    if (xi < 0 || yi < 0 || xi >= W || yi >= W) return 0;
-    return front[yi * W + xi];
-  }
-  function rect(x, y, w, h, c) {
-    const x0 = Math.round(x), y0 = Math.round(y), x1 = x0 + Math.round(w), y1 = y0 + Math.round(h);
-    const v = col(c); if (!v) return;
-    for (let j = y0; j < y1; j++) if (j >= 1 && j < W - 1)
-      for (let i = x0; i < x1; i++) if (i >= 1 && i < W - 1) front[j * W + i] = v;
-  }
-  function disc(cx, cy, r, c) {
-    const rr = r * r;
-    for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++)
-      for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++) {
-        const dx = x - cx, dy = y - cy;
-        if (dx * dx + dy * dy <= rr) pt(x, y, typeof c === "function" ? c(x, y, dx, dy) : c);
-      }
-  }
-  function oval(cx, cy, rx, ry, c) {
-    if (rx <= 0 || ry <= 0) return;
-    for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++)
-      for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) {
-        const u = (x - cx) / rx, v = (y - cy) / ry;
-        if (u * u + v * v <= 1) pt(x, y, typeof c === "function" ? c(x, y, u, v) : c);
-      }
-  }
-  function rotOval(cx, cy, rx, ry, ang, c) {
-    const ca = Math.cos(-ang), sa = Math.sin(-ang), br = Math.max(rx, ry) + 1;
-    for (let y = Math.floor(cy - br); y <= Math.ceil(cy + br); y++)
-      for (let x = Math.floor(cx - br); x <= Math.ceil(cx + br); x++) {
-        const dx = x - cx, dy = y - cy;
-        const u = (dx * ca - dy * sa) / rx, v = (dx * sa + dy * ca) / ry;
-        if (u * u + v * v <= 1) pt(x, y, typeof c === "function" ? c(x, y, u, v) : c);
-      }
-  }
-  function line(x0, y0, x1, y1, c, th) {
-    const dx = x1 - x0, dy = y1 - y0, n = Math.max(1, Math.ceil(Math.hypot(dx, dy) * 2));
-    const r = th ? th * 0.5 : 0;
-    for (let i = 0; i <= n; i++) {
-      const t = i / n, x = x0 + dx * t, y = y0 + dy * t;
-      if (r > 0.6) disc(x, y, r, typeof c === "function" ? c(x, y, t) : c);
-      else pt(x, y, typeof c === "function" ? c(x, y, t) : c);
-    }
-  }
-  function cap(x0, y0, x1, y1, r0, r1, c) {
-    const dx = x1 - x0, dy = y1 - y0, l2 = dx * dx + dy * dy || 1, rm = Math.max(r0, r1) + 1;
-    for (let y = Math.floor(Math.min(y0, y1) - rm); y <= Math.ceil(Math.max(y0, y1) + rm); y++)
-      for (let x = Math.floor(Math.min(x0, x1) - rm); x <= Math.ceil(Math.max(x0, x1) + rm); x++) {
-        const t = clamp(((x - x0) * dx + (y - y0) * dy) / l2, 0, 1);
-        const cx = x0 + dx * t, cy = y0 + dy * t, r = r0 + (r1 - r0) * t, d = Math.hypot(x - cx, y - cy);
-        if (d <= r) pt(x, y, typeof c === "function" ? c(x, y, t, d / (r || 1), x - cx, y - cy) : c);
-      }
-  }
-  function poly(pts, c) {
-    let minX = W, minY = W, maxX = 0, maxY = 0;
+
+  let prims = [], sparks = [], stamps = [], mist = [], curM = null, curT = null;
+  let nid = 0, gid = 0, strong = false;
+  function bounds(pts) {
+    let a = 1e9, b = 1e9, c = 1e9, d = -1e9, e = -1e9, f = -1e9;
     for (const p of pts) {
-      if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
-      if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
+      if (p[0] < a) a = p[0]; if (p[0] > d) d = p[0];
+      if (p[1] < b) b = p[1]; if (p[1] > e) e = p[1];
+      if (p[2] < c) c = p[2]; if (p[2] > f) f = p[2];
     }
-    for (let y = Math.floor(minY); y <= Math.ceil(maxY); y++)
-      for (let x = Math.floor(minX); x <= Math.ceil(maxX); x++) {
-        let inside = false;
-        for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-          const xi = pts[i][0], yi = pts[i][1], xj = pts[j][0], yj = pts[j][1];
-          if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) inside = !inside;
+    return [[(a + d) / 2, (b + e) / 2, (c + f) / 2], Math.hypot(d - a, e - b, f - c) / 2, [(d - a) / 2, (e - b) / 2, (f - c) / 2]];
+  }
+  function world(x, y, z) {
+    if (!curM) return [x, y, z];
+    const m = curM, t = curT;
+    return [m[0] * x + m[1] * y + m[2] * z + t[0], m[3] * x + m[4] * y + m[5] * z + t[1], m[6] * x + m[7] * y + m[8] * z + t[2]];
+  }
+  function scr(x, y, z) {
+    const w = world(x, y, z);
+    return [Math.round(OX + K * (w[0] - w[1])), Math.round(OY + K * ((w[0] + w[1]) * 0.5 - w[2])), w[0] + w[1] + w[2]];
+  }
+  function add(k, o) {
+    const pl = o.pl ? Float64Array.from(o.pl) : null;
+    prims.push({ k, pl, q: o.q || null, e: o.e || null, c: o.c, r: o.r, h: o.h || null, mat: o.mat, pat: o.pat || null, M: curM, t: curT, id: gid || ++nid, s: strong, bc: world(o.c[0], o.c[1], o.c[2]), far: 0, dn: null });
+  }
+  function polyPlanes(pts, ax) { // 凸多角形(反時計回り)の各辺から平面を作る
+    const out = [], n = pts.length;
+    for (let i = 0; i < n; i++) {
+      const p = pts[i], q = pts[(i + 1) % n];
+      let ex = q[0] - p[0], ey = q[1] - p[1];
+      const l = Math.hypot(ex, ey); ex /= l; ey /= l;
+      const a = ey, b = -ex, d = a * p[0] + b * p[1];
+      out.push(ax === 0 ? [a, b, 0, d] : ax === 1 ? [a, 0, b, d] : [0, a, b, d]);
+    }
+    return out;
+  }
+  function prism(ax, u0, u1, pts, mat, pat) {
+    const cap = ax === 0 ? [[0, 0, 1, u1], [0, 0, -1, -u0]] : ax === 1 ? [[0, 1, 0, u1], [0, -1, 0, -u0]] : [[1, 0, 0, u1], [-1, 0, 0, -u0]];
+    const to3 = (p, u) => ax === 0 ? [p[0], p[1], u] : ax === 1 ? [p[0], u, p[1]] : [u, p[0], p[1]];
+    const [c, r, h] = bounds(pts.map(p => to3(p, u0)).concat(pts.map(p => to3(p, u1))));
+    add(0, { pl: polyPlanes(pts, ax).concat(cap).flat(), c, r, h, mat, pat });
+  }
+  const S = {
+    // world = M * local + t（pivotを中心に回す）
+    rot(M, pivot, move) {
+      const p = pivot, v = move || [0, 0, 0];
+      curM = M;
+      curT = [p[0] - (M[0] * p[0] + M[1] * p[1] + M[2] * p[2]) + v[0], p[1] - (M[3] * p[0] + M[4] * p[1] + M[5] * p[2]) + v[1], p[2] - (M[6] * p[0] + M[7] * p[1] + M[8] * p[2]) + v[2]];
+    },
+    end() { curM = null; curT = null; },
+    grp(fn, line) { const g = gid, s = strong; gid = g || ++nid; strong = line || s; fn(); gid = g; strong = s; },
+    line_(fn) { const s = strong; strong = true; fn(); strong = s; }, // 手前の部品に輪郭線を付ける
+    pl(planes, c, r, mat, pat) { add(0, { pl: planes.flat(), c, r, mat, pat }); },
+    box(cx, cy, cz, a, b, c, mat, pat) {
+      const pl = [1, 0, 0, cx + a, -1, 0, 0, -(cx - a), 0, 1, 0, cy + b, 0, -1, 0, -(cy - b), 0, 0, 1, cz + c, 0, 0, -1, -(cz - c)];
+      add(0, { pl, c: [cx, cy, cz], r: Math.hypot(a, b, c), h: [a, b, c], mat, pat });
+    },
+    vpr(z0, z1, pts, mat, pat) { prism(0, z0, z1, pts, mat, pat); },
+    ypr(y0, y1, pts, mat, pat) { prism(1, y0, y1, pts, mat, pat); }, // pts は xz
+    xpr(x0, x1, pts, mat, pat) { prism(2, x0, x1, pts, mat, pat); }, // pts は yz
+    oval(cx, cy, z0, z1, rx, ry, mat, pat) {
+      const pts = [];
+      for (let i = 0; i < 24; i++) { const a = i * Math.PI / 12; pts.push([cx + Math.cos(a) * rx, cy + Math.sin(a) * ry]); }
+      prism(0, z0, z1, pts, mat, pat);
+    },
+    cyl(cx, cy, z0, z1, r0, r1, mat, pat) {
+      add(1, { c: [cx, cy, (z0 + z1) / 2], q: [cx, cy, z0, z1, r0, (r1 - r0) / (z1 - z0)], r: Math.hypot(Math.max(r0, r1), (z1 - z0) / 2), h: [Math.max(r0, r1), Math.max(r0, r1), (z1 - z0) / 2], mat, pat });
+    },
+    // 器：外側の円すい台に、厚みwの壁と高さzfの中身（底）を持たせる
+    tube(cx, cy, z0, z1, r0, r1, w, zf, mat, pat) {
+      add(3, { c: [cx, cy, (z0 + z1) / 2], q: [cx, cy, z0, z1, r0, (r1 - r0) / (z1 - z0), w, zf], h: [Math.max(r0, r1), Math.max(r0, r1), (z1 - z0) / 2], r: Math.hypot(Math.max(r0, r1), (z1 - z0) / 2), mat, pat });
+    },
+    ell(cx, cy, cz, rx, ry, rz, mat, pat) { add(2, { c: [cx, cy, cz], e: [rx, ry, rz], h: [rx, ry, rz], r: Math.max(rx, ry, rz), mat, pat }); },
+    ball(p, r, mat, pat) { S.ell(p[0], p[1], p[2], r, r, r, mat, pat); },
+    chain(pts, r0, r1, mat, pat, step) { // 点列に沿って球を並べる（ひも・手足・しっぽ）
+      const seg = []; let tot = 0;
+      for (let i = 0; i < pts.length - 1; i++) { const l = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1], pts[i + 1][2] - pts[i][2]); seg.push(l); tot += l; }
+      const st = step || Math.max(0.8, Math.min(r0, r1) * 0.7), n = Math.max(1, Math.ceil(tot / st));
+      S.grp(() => {
+        for (let j = 0; j <= n; j++) {
+          let d = tot * j / n, i = 0;
+          while (i < seg.length - 1 && d > seg[i]) { d -= seg[i]; i++; }
+          const k = seg[i] ? Math.min(1, d / seg[i]) : 0, a = pts[i], b = pts[i + 1] || a, r = r0 + (r1 - r0) * j / n;
+          S.ell(a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, r, r, r, typeof mat === "function" ? mat(j / n, j) : mat, pat);
         }
-        if (inside) pt(x, y, typeof c === "function" ? c(x, y) : c);
+      });
+    },
+    // 表面に貼る小さなドット絵（目・口など）。手前の部品に隠れる
+    stamp(p, rows, pal, tol, dx, dy) { const s = scr(p[0], p[1], p[2]); stamps.push([0, s[0] + (dx || 0), s[1] + (dy || 0), s[2] + (tol === undefined ? 4 : tol), rows, pal]); },
+    line(p, q, c, tol) { stamps.push([1, scr(p[0], p[1], p[2]), scr(q[0], q[1], q[2]), c, tol === undefined ? 3 : tol]); },
+    path(pts, c, tol) { for (let i = 1; i < pts.length; i++) S.line(pts[i - 1], pts[i], c, tol); },
+    dot(x, y, c) { sparks.push([x, y, 0, c, 1]); },
+    spark(x, y, r, c) { sparks.push([x, y, r, c || hx("#ffe66d")]); },
+    glint(p, c, dx, dy) { const s = scr(p[0], p[1], p[2]); sparks.push([s[0] + (dx || 0), s[1] + (dy || 0), 0, c || WHITE, 1]); },
+    star(p, r, c) { const s = scr(p[0], p[1], p[2]); S.spark(s[0], s[1], r, c); },
+    tw(f, at, p, c) { const t = (f - at + 48) % 48; if (t < 8) S.star(p, [0, 1, 2, 3, 3, 2, 1, 0][t], c); },
+    steam(p, h, f, seed) {
+      const s = scr(p[0], p[1], p[2]);
+      for (let k = 0; k < h; k++) {
+        if ((k - Math.floor(f / 2) + seed * 5 + 48) % 12 >= 8) continue;
+        const x = Math.round(s[0] + Math.sin(k * 0.5 - f * Math.PI / 12 + seed) * 1.7);
+        mist.push([x, s[1] - k]);
+        if (k < h - 4) mist.push([x + 1, s[1] - k]);
       }
-  }
-  function rbox(cx, cy, hw, hh, r, c) {
-    for (let y = Math.floor(cy - hh); y <= Math.ceil(cy + hh); y++)
-      for (let x = Math.floor(cx - hw); x <= Math.ceil(cx + hw); x++) {
-        const qx = Math.max(Math.abs(x - cx) - (hw - r), 0);
-        const qy = Math.max(Math.abs(y - cy) - (hh - r), 0);
-        if (qx * qx + qy * qy <= r * r) pt(x, y, typeof c === "function" ? c(x, y, (x - cx) / hw, (y - cy) / hh) : c);
+    },
+    puff(x, y, r) { for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) if (Math.abs(i) + Math.abs(j) <= r) mist.push([x + i, y + j]); },
+    scr
+  };
+
+  // 光は左上手前から。上面＝明、左面＝中、右面＝暗
+  let LX = -0.25, LY = 0.5, LZ = 0.8, LL = 1;
+  function shade(l) { return l > 0.93 ? 4 : l > 0.66 ? 3 : l > 0.18 ? 2 : l > -0.42 ? 1 : 0; }
+
+  let hs = 0, hnx = 0, hny = 0, hnz = 0, hlx = 0, hly = 0, hlz = 0, hin = false;
+  function hit(p, X0, Y0) {
+    let ox = X0, oy = Y0, oz = 0, dx = 1, dy = 1, dz = 1;
+    const M = p.M;
+    hin = false;
+    if (M) {
+      const t = p.t, ax = X0 - t[0], ay = Y0 - t[1], az = -t[2];
+      ox = M[0] * ax + M[3] * ay + M[6] * az; oy = M[1] * ax + M[4] * ay + M[7] * az; oz = M[2] * ax + M[5] * ay + M[8] * az;
+      dx = M[0] + M[3] + M[6]; dy = M[1] + M[4] + M[7]; dz = M[2] + M[5] + M[8];
+    }
+    let s;
+    if (p.k === 0) {
+      let lo = -1e9, hi = 1e9, bi = -1;
+      const P = p.pl;
+      let dn = p.dn;
+      if (!dn) { dn = p.dn = new Float64Array(P.length >> 2); for (let i = 0; i < P.length; i += 4) dn[i >> 2] = P[i] * dx + P[i + 1] * dy + P[i + 2] * dz; }
+      for (let i = 0; i < P.length; i += 4) {
+        const den = dn[i >> 2], num = P[i + 3] - (P[i] * ox + P[i + 1] * oy + P[i + 2] * oz);
+        if (den > 1e-9) { const v = num / den; if (v < hi) { hi = v; bi = i; } }
+        else if (den < -1e-9) { const v = num / den; if (v > lo) lo = v; }
+        else if (num < 0) return false;
+        if (hi < lo) return false;
       }
-  }
-  function star(cx, cy, r, c, cCore) {
-    const ri = Math.round(cx), rj = Math.round(cy), rr = Math.round(r);
-    for (let i = -rr; i <= rr; i++) { pt(ri + i, rj, c); pt(ri, rj + i, c); }
-    if (cCore) pt(ri, rj, cCore);
-  }
-  function ramp(arr, v, x, y, amt) {
-    const d = amt ? (bayer(x, y) - 0.5) * amt : 0;
-    return arr[clamp(Math.floor(v * (arr.length - 1) + 0.5 + d), 0, arr.length - 1)];
-  }
-  function tint(abgr, multR, multG, multB, add) {
-    const r = clamp(Math.round((abgr & 255) * multR + add), 18, 255);
-    const g = clamp(Math.round(((abgr >> 8) & 255) * multG + add * 0.92), 14, 255);
-    const b = clamp(Math.round(((abgr >> 16) & 255) * multB + add * 0.72), 26, 255);
-    return (0xff000000 | r | (g << 8) | (b << 16)) >>> 0;
-  }
-  const INK = 0xff261b29; // #291b26 crisp dark iso plum outline
-  function outline() {
-    // True 2:1 isometric projection:
-    // Project front-left wall plane with slope dy = +0.40 * dx, and extrude receding 3D volume
-    // along the true 2:1 isometric depth axis (+1, -0.5) with sunlit Top, mid Left, cool-dark Right faces!
-    const tmp = new Uint32Array(S * S);
-    const kind = new Uint8Array(S * S); // 1=front-left, 2=side-right(dark), 3=top(bright), 4=edge-seam
-    const sxScale = SCALE;
-    const syScale = SCALE;
-    const shearY = 0.42; // classic ~2:1 iso left face angle
-    const offX = S * 0.5 - (W * 0.5) * sxScale - DEPTH * 0.45;
-    const offY = S * 0.5 - (W * 0.5) * syScale + DEPTH * 0.25;
-    // Step 1: Extrude back-to-front along (+dx, -dx/2)
-    for (let k = DEPTH; k >= 1; k--) {
-      const ex = k;
-      const ey = -Math.round(k * 0.5);
-      const isBackRim = k === DEPTH;
-      for (let y = 1; y < W - 1; y++) {
-        const row = y * W;
-        for (let x = 1; x < W - 1; x++) {
-          const v = front[row + x];
-          if (!v) continue;
-          const ox = Math.round(offX + x * sxScale + ex);
-          const oy = Math.round(offY + y * syScale + (x - W * 0.5) * shearY * sxScale + ey);
-          if (ox < 2 || oy < 2 || ox >= S - 2 || oy >= S - 2) continue;
-          const idx = oy * S + ox;
-          // Distinguish upward-facing TOP surface vs receding RIGHT-side shadow wall!
-          const exposedTop = !front[(y - 1) * W + x];
-          const exposedRight = !front[row + x + 1];
-          if (exposedTop) {
-            tmp[idx] = tint(v, 1.12, 1.10, 1.02, 26 + (isBackRim ? -10 : 0));
-            kind[idx] = 3;
-          } else if (exposedRight) {
-            tmp[idx] = tint(v, 0.56, 0.52, 0.68, -4);
-            kind[idx] = 2;
-          } else if (isBackRim) {
-            tmp[idx] = tint(v, 0.64, 0.60, 0.74, -2);
-            kind[idx] = 2;
+      if (bi < 0) return false;
+      s = hi; const l = Math.sqrt(P[bi] * P[bi] + P[bi + 1] * P[bi + 1] + P[bi + 2] * P[bi + 2]); hnx = P[bi] / l; hny = P[bi + 1] / l; hnz = P[bi + 2] / l;
+    } else if (p.k === 1 || p.k === 3) {
+      const q = p.q, ux = ox - q[0], uy = oy - q[1], kk = q[5], w0 = q[4] + kk * (oz - q[2]);
+      const A = dx * dx + dy * dy - kk * kk * dz * dz, B = ux * dx + uy * dy - kk * dz * w0, C = ux * ux + uy * uy - w0 * w0;
+      const D = B * B - A * C;
+      if (D < 0 || A < 1e-9) return false;
+      const sq = Math.sqrt(D), sa = (-B - sq) / A, sb = (-B + sq) / A;
+      let za = (q[2] - oz) / dz, zb = (q[3] - oz) / dz;
+      if (za > zb) { const w = za; za = zb; zb = w; }
+      const lo = sa > za ? sa : za;
+      if (sb >= zb) {
+        if (zb < lo) return false;
+        s = zb; hnx = 0; hny = 0; hnz = dz > 0 ? 1 : -1;
+        if (p.k === 3) {
+          const x = ux + s * dx, y = uy + s * dy, ri = q[4] + kk * (q[3] - q[2]) - q[6];
+          if (x * x + y * y < ri * ri) { // 器の内側
+            hin = true;
+            const v0 = w0 - q[6], Bi = ux * dx + uy * dy - kk * dz * v0, Ci = ux * ux + uy * uy - v0 * v0;
+            const Di = Bi * Bi - A * Ci, wall = Di > 0 ? (-Bi - Math.sqrt(Di)) / A : -1e9, sf = (q[7] - oz) / dz;
+            if (sf >= wall) { s = sf; hnx = 0; hny = 0; hnz = 1; }
+            else {
+              s = wall;
+              const wx = ux + s * dx, wy = uy + s * dy, l = Math.hypot(wx, wy) || 1;
+              hnx = -wx / l; hny = -wy / l; hnz = 0.15;
+            }
           }
         }
+      } else {
+        if (sb < lo) return false;
+        s = sb;
+        const x = ux + s * dx, y = uy + s * dy, r = q[4] + kk * (oz + s * dz - q[2]);
+        const l = Math.sqrt(x * x + y * y + kk * kk * r * r) || 1;
+        hnx = x / l; hny = y / l; hnz = -kk * r / l;
       }
+    } else {
+      const c = p.c, e = p.e, rx = e[0], ry = e[1], rz = e[2];
+      const x = (ox - c[0]) / rx, y = (oy - c[1]) / ry, z = (oz - c[2]) / rz, ex = dx / rx, ey = dy / ry, ez = dz / rz;
+      const A = ex * ex + ey * ey + ez * ez, B = x * ex + y * ey + z * ez, C = x * x + y * y + z * z - 1, D = B * B - A * C;
+      if (D < 0) return false;
+      s = (-B + Math.sqrt(D)) / A;
+      const nx = (x + s * ex) / rx, ny = (y + s * ey) / ry, nz = (z + s * ez) / rz, l = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+      hnx = nx / l; hny = ny / l; hnz = nz / l;
     }
-    // Step 2: Paint crisp front-left isometric wall plane!
-    for (let y = 1; y < W - 1; y++) {
-      const row = y * W;
-      for (let x = 1; x < W - 1; x++) {
-        const v = front[row + x];
-        if (!v) continue;
-        const ox = Math.round(offX + x * sxScale);
-        const oy = Math.round(offY + y * syScale + (x - W * 0.5) * shearY * sxScale);
-        if (ox < 2 || oy < 2 || ox >= S - 2 || oy >= S - 2) continue;
-        const idx = oy * S + ox;
-        // Subtle crisp corner bevel line separating front-left face from sunlit top & shaded right
-        const topEdge = !front[(y - 1) * W + x];
-        const rightEdge = !front[row + x + 1];
-        if (topEdge) {
-          tmp[idx] = tint(v, 1.08, 1.06, 1.02, 16);
-          kind[idx] = 1;
-        } else if (rightEdge) {
-          tmp[idx] = tint(v, 0.78, 0.74, 0.86, 0);
-          kind[idx] = 4;
-        } else {
-          tmp[idx] = v;
-          kind[idx] = 1;
+    hs = s; hlx = ox + s * dx; hly = oy + s * dy; hlz = oz + s * dz;
+    return true;
+  }
+
+  function put(x, y, c) { if (x >= 1 && y >= 1 && x < size - 1 && y < size - 1) buf[y * size + x] = c; }
+  function render(t) {
+    prims = []; sparks = []; stamps = []; mist = []; curM = null; curT = null; nid = 0; gid = 0; strong = false;
+    build(t, S);
+    const lx = MIRROR ? LY : LX, ly = MIRROR ? LX : LY;
+    LL = Math.hypot(LX, LY, LZ);
+    col.fill(0); dep.fill(-1e9); oid.fill(0); hard.fill(0); buf.fill(0);
+    for (const p of prims) p.far = p.bc[0] + p.bc[1] + p.bc[2] + p.r * 1.75;
+    prims.sort((a, b) => b.far - a.far);
+    for (const p of prims) {
+      const bx = OX + K * (p.bc[0] - p.bc[1]), by = OY + K * ((p.bc[0] + p.bc[1]) * 0.5 - p.bc[2]);
+      let rx = K * p.r * 1.4143 + 1, ry = K * p.r * 1.2248 + 1;
+      if (p.h) {
+        let a = p.h[0], b = p.h[1], c = p.h[2];
+        const m = p.M;
+        if (m) {
+          const u = a, v = b, w = c;
+          a = Math.abs(m[0]) * u + Math.abs(m[1]) * v + Math.abs(m[2]) * w;
+          b = Math.abs(m[3]) * u + Math.abs(m[4]) * v + Math.abs(m[5]) * w;
+          c = Math.abs(m[6]) * u + Math.abs(m[7]) * v + Math.abs(m[8]) * w;
+        }
+        rx = Math.min(rx, K * (a + b) + 1); ry = Math.min(ry, K * ((a + b) * 0.5 + c) + 1);
+      }
+      const xa = Math.max(2, Math.floor(bx - rx)), xb = Math.min(size - 3, Math.ceil(bx + rx));
+      const ya = Math.max(2, Math.floor(by - ry)), yb = Math.min(size - 3, Math.ceil(by + ry));
+      const M = p.M, far = p.bc[0] + p.bc[1] + p.bc[2] + p.r * 1.75; // これより手前が描かれた点は計算を省く
+      for (let y = ya; y <= yb; y++) {
+        for (let x = xa; x <= xb; x++) {
+          const sx = (x + 0.5 - OX) / K, sy = (y + 0.5 - OY) / K;
+          const X0 = sy + sx * 0.5, Y0 = sy - sx * 0.5;
+          if (dep[y * size + x] >= far || !hit(p, X0, Y0)) continue;
+          const i = y * size + x, dv = X0 + Y0 + 3 * hs;
+          if (dv <= dep[i]) continue;
+          let nx = hnx, ny = hny, nz = hnz;
+          if (M) { nx = M[0] * hnx + M[1] * hny + M[2] * hnz; ny = M[3] * hnx + M[4] * hny + M[5] * hnz; nz = M[6] * hnx + M[7] * hny + M[8] * hnz; }
+          let r = p.mat;
+          if (p.pat) { r = p.pat(hlx, hly, hlz, hin, hnz); if (!r) continue; }
+          dep[i] = dv; oid[i] = p.id; hard[i] = p.s ? 1 : 0;
+          col[i] = r[shade((nx * lx + ny * ly + nz * LZ) / LL)];
+          lin[i] = r[0];
         }
       }
     }
-    // Step 3: Fill tiny 1px rounding gaps caused by shear resampling without blurring
-    const fill = tmp.slice();
-    for (let y = 2; y < S - 2; y++) {
-      const row = y * S;
-      for (let x = 2; x < S - 2; x++) {
-        const i = row + x;
-        if (fill[i]) continue;
-        const l = fill[i - 1], r = fill[i + 1], u = fill[i - S], d = fill[i + S];
-        if ((l && r) || (u && d)) {
-          tmp[i] = l || u || r || d;
+    // 立体どうしの境目に濃い線を入れる
+    const near = [-1, 1, -size, size];
+    for (let y = 1; y < size - 1; y++) {
+      for (let x = 1; x < size - 1; x++) {
+        const i = y * size + x;
+        if (!col[i]) continue;
+        let c = col[i];
+        for (let k = 0; k < 4; k++) {
+          const j = i + near[k];
+          if (col[j] && oid[j] !== oid[i] && dep[j] > dep[i] + (hard[j] ? 0.6 : 7)) { c = lin[j]; break; }
+        }
+        buf[i] = c;
+      }
+    }
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const i = y * size + x;
+        if (col[i]) continue;
+        if ((x > 0 && col[i - 1]) || (x < size - 1 && col[i + 1]) || (y > 0 && col[i - size]) || (y < size - 1 && col[i + size])) buf[i] = OUT;
+      }
+    }
+    for (const s of stamps) {
+      if (s[0] === 0) {
+        const rows = s[4], w = rows[0].length, h = rows.length;
+        for (let j = 0; j < h; j++) for (let k = 0; k < w; k++) {
+          const ch = rows[j][k];
+          if (ch === ".") continue;
+          const x = s[1] - (w >> 1) + k, y = s[2] - (h >> 1) + j, i = y * size + x;
+          if (col[i] && dep[i] <= s[3]) put(x, y, s[5][ch]);
+        }
+      } else {
+        const a = s[1], b = s[2], n = Math.max(Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1]), 1);
+        for (let k = 0; k <= n; k++) {
+          const x = Math.round(a[0] + (b[0] - a[0]) * k / n), y = Math.round(a[1] + (b[1] - a[1]) * k / n);
+          if (!col[y * size + x] || dep[y * size + x] <= a[2] + (b[2] - a[2]) * k / n + s[4]) put(x, y, s[3]);
         }
       }
     }
-    // Step 4: Copy pixels + crisp 1px dark plum outer silhouette outline
-    for (let y = 1; y < S - 1; y++) {
-      const row = y * S;
-      for (let x = 1; x < S - 1; x++) {
-        const i = row + x;
-        if (tmp[i]) px[i] = tmp[i];
-        else if (tmp[i - 1] || tmp[i + 1] || tmp[i - S] || tmp[i + S]) px[i] = INK;
+    for (const m of mist) {
+      for (const d of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const x = m[0] + d[0], y = m[1] + d[1];
+        if (!buf[y * size + x]) put(x, y, MISTL);
       }
+    }
+    for (const m of mist) put(m[0], m[1], MIST);
+    for (const q of sparks) {
+      const r = q[2];
+      if (q[4]) { put(q[0], q[1], q[3]); continue; }
+      put(q[0], q[1], WHITE);
+      for (let k = 1; k <= r; k++) {
+        const c = k === r ? q[3] : WHITE;
+        put(q[0] - k, q[1], c); put(q[0] + k, q[1], c); put(q[0], q[1] - k, c); put(q[0], q[1] + k, c);
+      }
+    }
+    if (MIRROR) {
+      for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) px[y * size + x] = buf[y * size + size - 1 - x];
+    } else px.set(buf);
+    ctx.putImageData(img, 0, 0);
+  }
+
+
+  const TAU = Math.PI * 2;
+  // 八面体の結晶（面ごとに明暗がつく）
+  function gem(S, x, y, z, rx, ry, rz, mat, pat) {
+    const pl = [];
+    for (const i of [-1, 1]) for (const j of [-1, 1]) for (const k of [-1, 1]) {
+      const a = i / rx, b = j / ry, c = k / rz;
+      pl.push([a, b, c, 1 + a * x + b * y + c * z]);
+    }
+    S.pl(pl, [x, y, z], Math.max(rx, ry, rz), mat, pat);
+  }
+  function circle(n, r, fn) {
+    const p = [];
+    for (let i = 0; i < n; i++) p.push(fn(Math.cos(i / n * TAU) * r, Math.sin(i / n * TAU) * r));
+    return p;
+  }
+
+OY = 59;
+const post = ramp("#413c54", 0.5), postL = ramp("#6c6684", 0.45), lawn = ramp("#6fa84a", 0.45), lawnD = ramp("#4d8a3c", 0.45), soil = ramp("#8a5c40", 0.5), path = ramp("#cbbfae", 0.4), pathD = ramp("#a2968e", 0.4);
+const amber = ramp("#ff9c2e", 0.35), amberL = ramp("#ffc850", 0.25), core = flat("#fff4c0"), panel = ramp("#2c64c8", 0.5), panelL = ramp("#8cc4ff", 0.3), flower = ramp("#f47aa8", 0.4), grass = ramp("#84c050", 0.45), petalW = ramp("#fff6e0", 0.3);
+function build(t, S) {
+  const p = t / 48 * TAU, g = (Math.sin(p) + 1) / 2, sweep = (t % 24) * 1.8 - 21;
+  const lit = g > 0.55;
+  // 小道の地面
+  S.box(0, 0, 2, 17, 17, 2, soil, (x, y, z, i, nz) => {
+    if (nz < 0.5) return z > 2.8 ? lawnD : soil;
+    const r = Math.sqrt(x * x + y * y);
+    const lightR = 7 + g * 6;
+    if (Math.abs(x - 7) < 7) {
+      if ((y + 40) % 8 < 1.1 || Math.abs(Math.abs(x - 7) - 6.4) < 0.6) return pathD;
+      return r < lightR ? amberL : path;
+    }
+    if (r < lightR) return r < lightR - 3 ? amberL : grass;
+    return ((x * 3 + y * 5 + 300 | 0) % 11 < 2) ? lawnD : lawn;
+  });
+  for (const [x, y, k] of [[-12, 9, 0], [-13, -6, 1], [-7, 13, 0], [-6, -13, 1]]) {
+    for (const d of [-1.6, 0, 1.6]) S.chain([[x + d, y - d, 4], [x + d * 1.8 + Math.sin(p + k * 2) * 0.6, y - d * 1.8, 8]], 1, 0.7, grass);
+    S.line_(() => S.ball([x + Math.sin(p + k * 2) * 0.8, y, 9.4], 1.9, k ? flower : petalW));
+  }
+  // 支柱
+  S.line_(() => {
+    S.cyl(0, 0, 4, 6, 7.5, 7, post);
+    S.cyl(0, 0, 6, 22, 4.2, 4.2, post, (x, y, z) => Math.atan2(y, x) > 1.6 ? postL : post);
+    S.cyl(0, 0, 22, 24.5, 8.6, 8.6, post);
+  });
+  // 透明の窓
+  S.line_(() => S.cyl(0, 0, 24.5, 36, 7.6, 7.6, amber, (x, y, z) => {
+    const a = Math.atan2(y, x);
+    for (const c of [-0.55, 0.8, 2.2]) if (Math.abs(a - c) < 0.14) return post;
+    const d = Math.abs(a - 1.5) * 3.2 + Math.abs(z - 30.2) * 0.8;
+    if (d < 2 + g * 2.6) return core;
+    return (g > 0.4 || d < 6) ? amberL : amber;
+  }));
+  // 笠と太陽電池
+  S.line_(() => S.cyl(0, 0, 36, 39.6, 11.6, 11.6, post));
+  S.line_(() => S.cyl(0, 0, 39.6, 41.4, 9.2, 9.2, panel, (x, y, z) => {
+    if (z < 40.8) return postL;
+    const d = x - y * 0.4 - sweep * 0.8;
+    if (Math.abs(d) < 1.8) return panelL;
+    return (Math.abs((x + 30) % 4.6) < 0.8 || Math.abs((y + 30) % 4.6) < 0.8) ? panelL : panel;
+  }));
+  // あたたかい光
+  const c = S.scr(0, 0, 30);
+  for (let k = 0; k < 10; k++) {
+    const a = k / 10 * TAU + 0.31, len = 2 + Math.round(g * 3);
+    if (Math.sin(a) < -0.75) continue;
+    for (let j = 0; j < len; j++) {
+      const r = 14 + j + g * 2;
+      S.dot(Math.round(c[0] + Math.cos(a) * r), Math.round(c[1] + Math.sin(a) * r * 0.8), hx(lit ? "#ffb21f" : "#f08a24"));
     }
   }
-  const drawFrame = function(frame) {
-      const t = (frame % 48) / 48;
-      const glow = 0.5 + 0.5 * Math.sin(t * Math.PI * 2);
-      const cx = 36;
-      // Soft radiating warm orange light halo around garden bollard
-      if (glow > 0.2) oval(cx, 35, 16 + glow * 8, 9 + glow * 3.5, 'o0');
-      // Black pedestal stake & shaft
-      rbox(cx, 62, 11, 2.8, 1.2, 'd0');
-      rbox(cx, 48, 5.2, 13, 1.0, (x, y, u) => u < -0.2 ? 'd2' : u > 0.4 ? 'K' : 'd1');
-      // Glowing transparent warm orange lantern pane!
-      rbox(cx, 31, 6.2, 7.2, 1.5, (x, y, u, v) => glow > 0.55 && Math.hypot(u, v) < 0.6 ? 'o3' : glow > 0.25 ? 'o2' : 'o1');
-      // Thin dark cage bars across lamp pane
-      line(cx - 5, 24, cx - 5, 38, 'K');
-      line(cx + 5, 24, cx + 5, 38, 'K');
-      // Angled black solar cap holding shining blue solar panel!
-      oval(cx, 19, 13, 6.2, 'd0');
-      oval(cx, 17.5, 10.5, 4.2, (x, y, u, v) => {
-        if ((Math.round(u * 6) & 1) === 0 && Math.abs(v) < 0.8) return 'b2';
-        return u + v < 0 ? 'b1' : 'b0';
-      });
-      if (glow > 0.4) star(cx - 4, 15, 2, 'b2', 'o3');
-      outline('K');
-    };
+  S.tw(t, 10, [-6, 3, 43]);
+}
+
+  const cache = [];
   return function(frame = 0) {
-    px.fill(0);
-    front.fill(0);
-    drawFrame(frame | 0);
-    ctx.putImageData(img, 0, 0);
-    return cv;
+    const t = ((Math.floor(frame) % N) + N) % N;
+    if (cache[t]) { px.set(cache[t]); ctx.putImageData(img, 0, 0); }
+    else { render(t); cache[t] = px.slice(); }
+    return canvas;
   };
 })();
 return solar_garden_bollard_iso;
 },
 function(){
 const autumn_mountain_ropeway_iso = (() => {
-  // 紅葉の谷を渡るゴンドラ iso (2:1 isometric 3D projection, 80px)
-  const S = 80;
-  const W = 72;
-  const DEPTH = 12;
-  const SCALE = 0.78;
-  const PAL = {"K":"#1f161a","sk0":"#5e96cc","sk1":"#9ed0eb","sk2":"#e8f5fa","m0":"#6e231c","m1":"#b83e22","m2":"#e67824","m3":"#f5be35","r0":"#781422","r1":"#d92e36","r2":"#ff705c","gl":"#b8eeff","c":"#2d2938"};
-  const cv = document.createElement("canvas");
-  cv.width = cv.height = S;
-  const ctx = cv.getContext("2d");
-  const img = ctx.createImageData(S, S);
+  // 紅葉の谷を渡るゴンドラ　12fps・48コマ（アイソメトリック立体）
+  // 2:1アイソメ投影。画面の1点ごとに視線(1,1,1)を飛ばし、立体との交点で上面・左面・右面の明暗を決める。
+  const size = 80, N = 48;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  const img = ctx.createImageData(size, size);
   const px = new Uint32Array(img.data.buffer);
-  const front = new Uint32Array(W * W);
-  const P = {};
-  for (const k in PAL) {
-    const n = parseInt(PAL[k].slice(1), 16);
-    P[k] = (0xff000000 | (n >> 16) | (n & 0xff00) | ((n & 255) << 16)) >>> 0;
+  const len = size * size;
+  const col = new Uint32Array(len), lin = new Uint32Array(len), buf = new Uint32Array(len);
+  const dep = new Float32Array(len), oid = new Int16Array(len), hard = new Uint8Array(len);
+  let OX = 40, OY = 52, MIRROR = false, K = 1; // K：画面への拡大率
+
+  function rgb(h) { const n = parseInt(h.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255]; }
+  function pack(c) { return (0xff000000 | (Math.round(c[2]) << 16) | (Math.round(c[1]) << 8) | Math.round(c[0])) >>> 0; }
+  function mix(a, b, k) { return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]; }
+  function hx(h) { return pack(rgb(h)); }
+  // 基準色から5段階（暗→明）の色の階段を作る。影は紫寄り・光は暖色寄りに振る
+  function ramp(h, dk) {
+    const b = rgb(h), d = dk === undefined ? 0.5 : dk, D = [52, 18, 58], L = [255, 248, 224];
+    return [mix(b, D, d), mix(b, D, d * 0.48), b, mix(b, L, 0.24), mix(b, L, 0.55)].map(pack);
   }
-  const B4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
-  function bayer(x, y) { return B4[((y & 3) << 2) | (x & 3)] / 16; }
-  function h2(x, y) {
-    let h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263);
-    h = Math.imul(h ^ (h >>> 13), 1274126177);
-    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+  function flat(h) { const c = hx(h); return [c, c, c, c, c]; }
+  const OUT = hx("#251728"), WHITE = hx("#ffffff"), MIST = hx("#f4f6ff"), MISTL = hx("#968db3");
+
+  function Rz(a) { const c = Math.cos(a), s = Math.sin(a); return [c, -s, 0, s, c, 0, 0, 0, 1]; }
+  function Rx(a) { const c = Math.cos(a), s = Math.sin(a); return [1, 0, 0, 0, c, -s, 0, s, c]; }
+  function Ry(a) { const c = Math.cos(a), s = Math.sin(a); return [c, 0, s, 0, 1, 0, -s, 0, c]; }
+  function mul(A, B) {
+    const o = [];
+    for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) o.push(A[r * 3] * B[c] + A[r * 3 + 1] * B[3 + c] + A[r * 3 + 2] * B[6 + c]);
+    return o;
   }
-  function col(c) { return typeof c === "number" ? c : P[c] || 0; }
-  function pt(x, y, c) {
-    const xi = Math.round(x), yi = Math.round(y);
-    if (xi < 1 || yi < 1 || xi >= W - 1 || yi >= W - 1) return;
-    const v = col(c); if (v) front[yi * W + xi] = v;
-  }
-  function get(x, y) {
-    const xi = Math.round(x), yi = Math.round(y);
-    if (xi < 0 || yi < 0 || xi >= W || yi >= W) return 0;
-    return front[yi * W + xi];
-  }
-  function rect(x, y, w, h, c) {
-    const x0 = Math.round(x), y0 = Math.round(y), x1 = x0 + Math.round(w), y1 = y0 + Math.round(h);
-    const v = col(c); if (!v) return;
-    for (let j = y0; j < y1; j++) if (j >= 1 && j < W - 1)
-      for (let i = x0; i < x1; i++) if (i >= 1 && i < W - 1) front[j * W + i] = v;
-  }
-  function disc(cx, cy, r, c) {
-    const rr = r * r;
-    for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++)
-      for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++) {
-        const dx = x - cx, dy = y - cy;
-        if (dx * dx + dy * dy <= rr) pt(x, y, typeof c === "function" ? c(x, y, dx, dy) : c);
-      }
-  }
-  function oval(cx, cy, rx, ry, c) {
-    if (rx <= 0 || ry <= 0) return;
-    for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++)
-      for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) {
-        const u = (x - cx) / rx, v = (y - cy) / ry;
-        if (u * u + v * v <= 1) pt(x, y, typeof c === "function" ? c(x, y, u, v) : c);
-      }
-  }
-  function rotOval(cx, cy, rx, ry, ang, c) {
-    const ca = Math.cos(-ang), sa = Math.sin(-ang), br = Math.max(rx, ry) + 1;
-    for (let y = Math.floor(cy - br); y <= Math.ceil(cy + br); y++)
-      for (let x = Math.floor(cx - br); x <= Math.ceil(cx + br); x++) {
-        const dx = x - cx, dy = y - cy;
-        const u = (dx * ca - dy * sa) / rx, v = (dx * sa + dy * ca) / ry;
-        if (u * u + v * v <= 1) pt(x, y, typeof c === "function" ? c(x, y, u, v) : c);
-      }
-  }
-  function line(x0, y0, x1, y1, c, th) {
-    const dx = x1 - x0, dy = y1 - y0, n = Math.max(1, Math.ceil(Math.hypot(dx, dy) * 2));
-    const r = th ? th * 0.5 : 0;
-    for (let i = 0; i <= n; i++) {
-      const t = i / n, x = x0 + dx * t, y = y0 + dy * t;
-      if (r > 0.6) disc(x, y, r, typeof c === "function" ? c(x, y, t) : c);
-      else pt(x, y, typeof c === "function" ? c(x, y, t) : c);
-    }
-  }
-  function cap(x0, y0, x1, y1, r0, r1, c) {
-    const dx = x1 - x0, dy = y1 - y0, l2 = dx * dx + dy * dy || 1, rm = Math.max(r0, r1) + 1;
-    for (let y = Math.floor(Math.min(y0, y1) - rm); y <= Math.ceil(Math.max(y0, y1) + rm); y++)
-      for (let x = Math.floor(Math.min(x0, x1) - rm); x <= Math.ceil(Math.max(x0, x1) + rm); x++) {
-        const t = clamp(((x - x0) * dx + (y - y0) * dy) / l2, 0, 1);
-        const cx = x0 + dx * t, cy = y0 + dy * t, r = r0 + (r1 - r0) * t, d = Math.hypot(x - cx, y - cy);
-        if (d <= r) pt(x, y, typeof c === "function" ? c(x, y, t, d / (r || 1), x - cx, y - cy) : c);
-      }
-  }
-  function poly(pts, c) {
-    let minX = W, minY = W, maxX = 0, maxY = 0;
+
+  let prims = [], sparks = [], stamps = [], mist = [], curM = null, curT = null;
+  let nid = 0, gid = 0, strong = false;
+  function bounds(pts) {
+    let a = 1e9, b = 1e9, c = 1e9, d = -1e9, e = -1e9, f = -1e9;
     for (const p of pts) {
-      if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
-      if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
+      if (p[0] < a) a = p[0]; if (p[0] > d) d = p[0];
+      if (p[1] < b) b = p[1]; if (p[1] > e) e = p[1];
+      if (p[2] < c) c = p[2]; if (p[2] > f) f = p[2];
     }
-    for (let y = Math.floor(minY); y <= Math.ceil(maxY); y++)
-      for (let x = Math.floor(minX); x <= Math.ceil(maxX); x++) {
-        let inside = false;
-        for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-          const xi = pts[i][0], yi = pts[i][1], xj = pts[j][0], yj = pts[j][1];
-          if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) inside = !inside;
+    return [[(a + d) / 2, (b + e) / 2, (c + f) / 2], Math.hypot(d - a, e - b, f - c) / 2, [(d - a) / 2, (e - b) / 2, (f - c) / 2]];
+  }
+  function world(x, y, z) {
+    if (!curM) return [x, y, z];
+    const m = curM, t = curT;
+    return [m[0] * x + m[1] * y + m[2] * z + t[0], m[3] * x + m[4] * y + m[5] * z + t[1], m[6] * x + m[7] * y + m[8] * z + t[2]];
+  }
+  function scr(x, y, z) {
+    const w = world(x, y, z);
+    return [Math.round(OX + K * (w[0] - w[1])), Math.round(OY + K * ((w[0] + w[1]) * 0.5 - w[2])), w[0] + w[1] + w[2]];
+  }
+  function add(k, o) {
+    const pl = o.pl ? Float64Array.from(o.pl) : null;
+    prims.push({ k, pl, q: o.q || null, e: o.e || null, c: o.c, r: o.r, h: o.h || null, mat: o.mat, pat: o.pat || null, M: curM, t: curT, id: gid || ++nid, s: strong, bc: world(o.c[0], o.c[1], o.c[2]), far: 0, dn: null });
+  }
+  function polyPlanes(pts, ax) { // 凸多角形(反時計回り)の各辺から平面を作る
+    const out = [], n = pts.length;
+    for (let i = 0; i < n; i++) {
+      const p = pts[i], q = pts[(i + 1) % n];
+      let ex = q[0] - p[0], ey = q[1] - p[1];
+      const l = Math.hypot(ex, ey); ex /= l; ey /= l;
+      const a = ey, b = -ex, d = a * p[0] + b * p[1];
+      out.push(ax === 0 ? [a, b, 0, d] : ax === 1 ? [a, 0, b, d] : [0, a, b, d]);
+    }
+    return out;
+  }
+  function prism(ax, u0, u1, pts, mat, pat) {
+    const cap = ax === 0 ? [[0, 0, 1, u1], [0, 0, -1, -u0]] : ax === 1 ? [[0, 1, 0, u1], [0, -1, 0, -u0]] : [[1, 0, 0, u1], [-1, 0, 0, -u0]];
+    const to3 = (p, u) => ax === 0 ? [p[0], p[1], u] : ax === 1 ? [p[0], u, p[1]] : [u, p[0], p[1]];
+    const [c, r, h] = bounds(pts.map(p => to3(p, u0)).concat(pts.map(p => to3(p, u1))));
+    add(0, { pl: polyPlanes(pts, ax).concat(cap).flat(), c, r, h, mat, pat });
+  }
+  const S = {
+    // world = M * local + t（pivotを中心に回す）
+    rot(M, pivot, move) {
+      const p = pivot, v = move || [0, 0, 0];
+      curM = M;
+      curT = [p[0] - (M[0] * p[0] + M[1] * p[1] + M[2] * p[2]) + v[0], p[1] - (M[3] * p[0] + M[4] * p[1] + M[5] * p[2]) + v[1], p[2] - (M[6] * p[0] + M[7] * p[1] + M[8] * p[2]) + v[2]];
+    },
+    end() { curM = null; curT = null; },
+    grp(fn, line) { const g = gid, s = strong; gid = g || ++nid; strong = line || s; fn(); gid = g; strong = s; },
+    line_(fn) { const s = strong; strong = true; fn(); strong = s; }, // 手前の部品に輪郭線を付ける
+    pl(planes, c, r, mat, pat) { add(0, { pl: planes.flat(), c, r, mat, pat }); },
+    box(cx, cy, cz, a, b, c, mat, pat) {
+      const pl = [1, 0, 0, cx + a, -1, 0, 0, -(cx - a), 0, 1, 0, cy + b, 0, -1, 0, -(cy - b), 0, 0, 1, cz + c, 0, 0, -1, -(cz - c)];
+      add(0, { pl, c: [cx, cy, cz], r: Math.hypot(a, b, c), h: [a, b, c], mat, pat });
+    },
+    vpr(z0, z1, pts, mat, pat) { prism(0, z0, z1, pts, mat, pat); },
+    ypr(y0, y1, pts, mat, pat) { prism(1, y0, y1, pts, mat, pat); }, // pts は xz
+    xpr(x0, x1, pts, mat, pat) { prism(2, x0, x1, pts, mat, pat); }, // pts は yz
+    oval(cx, cy, z0, z1, rx, ry, mat, pat) {
+      const pts = [];
+      for (let i = 0; i < 24; i++) { const a = i * Math.PI / 12; pts.push([cx + Math.cos(a) * rx, cy + Math.sin(a) * ry]); }
+      prism(0, z0, z1, pts, mat, pat);
+    },
+    cyl(cx, cy, z0, z1, r0, r1, mat, pat) {
+      add(1, { c: [cx, cy, (z0 + z1) / 2], q: [cx, cy, z0, z1, r0, (r1 - r0) / (z1 - z0)], r: Math.hypot(Math.max(r0, r1), (z1 - z0) / 2), h: [Math.max(r0, r1), Math.max(r0, r1), (z1 - z0) / 2], mat, pat });
+    },
+    // 器：外側の円すい台に、厚みwの壁と高さzfの中身（底）を持たせる
+    tube(cx, cy, z0, z1, r0, r1, w, zf, mat, pat) {
+      add(3, { c: [cx, cy, (z0 + z1) / 2], q: [cx, cy, z0, z1, r0, (r1 - r0) / (z1 - z0), w, zf], h: [Math.max(r0, r1), Math.max(r0, r1), (z1 - z0) / 2], r: Math.hypot(Math.max(r0, r1), (z1 - z0) / 2), mat, pat });
+    },
+    ell(cx, cy, cz, rx, ry, rz, mat, pat) { add(2, { c: [cx, cy, cz], e: [rx, ry, rz], h: [rx, ry, rz], r: Math.max(rx, ry, rz), mat, pat }); },
+    ball(p, r, mat, pat) { S.ell(p[0], p[1], p[2], r, r, r, mat, pat); },
+    chain(pts, r0, r1, mat, pat, step) { // 点列に沿って球を並べる（ひも・手足・しっぽ）
+      const seg = []; let tot = 0;
+      for (let i = 0; i < pts.length - 1; i++) { const l = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1], pts[i + 1][2] - pts[i][2]); seg.push(l); tot += l; }
+      const st = step || Math.max(0.8, Math.min(r0, r1) * 0.7), n = Math.max(1, Math.ceil(tot / st));
+      S.grp(() => {
+        for (let j = 0; j <= n; j++) {
+          let d = tot * j / n, i = 0;
+          while (i < seg.length - 1 && d > seg[i]) { d -= seg[i]; i++; }
+          const k = seg[i] ? Math.min(1, d / seg[i]) : 0, a = pts[i], b = pts[i + 1] || a, r = r0 + (r1 - r0) * j / n;
+          S.ell(a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, r, r, r, typeof mat === "function" ? mat(j / n, j) : mat, pat);
         }
-        if (inside) pt(x, y, typeof c === "function" ? c(x, y) : c);
+      });
+    },
+    // 表面に貼る小さなドット絵（目・口など）。手前の部品に隠れる
+    stamp(p, rows, pal, tol, dx, dy) { const s = scr(p[0], p[1], p[2]); stamps.push([0, s[0] + (dx || 0), s[1] + (dy || 0), s[2] + (tol === undefined ? 4 : tol), rows, pal]); },
+    line(p, q, c, tol) { stamps.push([1, scr(p[0], p[1], p[2]), scr(q[0], q[1], q[2]), c, tol === undefined ? 3 : tol]); },
+    path(pts, c, tol) { for (let i = 1; i < pts.length; i++) S.line(pts[i - 1], pts[i], c, tol); },
+    dot(x, y, c) { sparks.push([x, y, 0, c, 1]); },
+    spark(x, y, r, c) { sparks.push([x, y, r, c || hx("#ffe66d")]); },
+    glint(p, c, dx, dy) { const s = scr(p[0], p[1], p[2]); sparks.push([s[0] + (dx || 0), s[1] + (dy || 0), 0, c || WHITE, 1]); },
+    star(p, r, c) { const s = scr(p[0], p[1], p[2]); S.spark(s[0], s[1], r, c); },
+    tw(f, at, p, c) { const t = (f - at + 48) % 48; if (t < 8) S.star(p, [0, 1, 2, 3, 3, 2, 1, 0][t], c); },
+    steam(p, h, f, seed) {
+      const s = scr(p[0], p[1], p[2]);
+      for (let k = 0; k < h; k++) {
+        if ((k - Math.floor(f / 2) + seed * 5 + 48) % 12 >= 8) continue;
+        const x = Math.round(s[0] + Math.sin(k * 0.5 - f * Math.PI / 12 + seed) * 1.7);
+        mist.push([x, s[1] - k]);
+        if (k < h - 4) mist.push([x + 1, s[1] - k]);
       }
-  }
-  function rbox(cx, cy, hw, hh, r, c) {
-    for (let y = Math.floor(cy - hh); y <= Math.ceil(cy + hh); y++)
-      for (let x = Math.floor(cx - hw); x <= Math.ceil(cx + hw); x++) {
-        const qx = Math.max(Math.abs(x - cx) - (hw - r), 0);
-        const qy = Math.max(Math.abs(y - cy) - (hh - r), 0);
-        if (qx * qx + qy * qy <= r * r) pt(x, y, typeof c === "function" ? c(x, y, (x - cx) / hw, (y - cy) / hh) : c);
+    },
+    puff(x, y, r) { for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) if (Math.abs(i) + Math.abs(j) <= r) mist.push([x + i, y + j]); },
+    scr
+  };
+
+  // 光は左上手前から。上面＝明、左面＝中、右面＝暗
+  let LX = -0.25, LY = 0.5, LZ = 0.8, LL = 1;
+  function shade(l) { return l > 0.93 ? 4 : l > 0.66 ? 3 : l > 0.18 ? 2 : l > -0.42 ? 1 : 0; }
+
+  let hs = 0, hnx = 0, hny = 0, hnz = 0, hlx = 0, hly = 0, hlz = 0, hin = false;
+  function hit(p, X0, Y0) {
+    let ox = X0, oy = Y0, oz = 0, dx = 1, dy = 1, dz = 1;
+    const M = p.M;
+    hin = false;
+    if (M) {
+      const t = p.t, ax = X0 - t[0], ay = Y0 - t[1], az = -t[2];
+      ox = M[0] * ax + M[3] * ay + M[6] * az; oy = M[1] * ax + M[4] * ay + M[7] * az; oz = M[2] * ax + M[5] * ay + M[8] * az;
+      dx = M[0] + M[3] + M[6]; dy = M[1] + M[4] + M[7]; dz = M[2] + M[5] + M[8];
+    }
+    let s;
+    if (p.k === 0) {
+      let lo = -1e9, hi = 1e9, bi = -1;
+      const P = p.pl;
+      let dn = p.dn;
+      if (!dn) { dn = p.dn = new Float64Array(P.length >> 2); for (let i = 0; i < P.length; i += 4) dn[i >> 2] = P[i] * dx + P[i + 1] * dy + P[i + 2] * dz; }
+      for (let i = 0; i < P.length; i += 4) {
+        const den = dn[i >> 2], num = P[i + 3] - (P[i] * ox + P[i + 1] * oy + P[i + 2] * oz);
+        if (den > 1e-9) { const v = num / den; if (v < hi) { hi = v; bi = i; } }
+        else if (den < -1e-9) { const v = num / den; if (v > lo) lo = v; }
+        else if (num < 0) return false;
+        if (hi < lo) return false;
       }
-  }
-  function star(cx, cy, r, c, cCore) {
-    const ri = Math.round(cx), rj = Math.round(cy), rr = Math.round(r);
-    for (let i = -rr; i <= rr; i++) { pt(ri + i, rj, c); pt(ri, rj + i, c); }
-    if (cCore) pt(ri, rj, cCore);
-  }
-  function ramp(arr, v, x, y, amt) {
-    const d = amt ? (bayer(x, y) - 0.5) * amt : 0;
-    return arr[clamp(Math.floor(v * (arr.length - 1) + 0.5 + d), 0, arr.length - 1)];
-  }
-  function tint(abgr, multR, multG, multB, add) {
-    const r = clamp(Math.round((abgr & 255) * multR + add), 18, 255);
-    const g = clamp(Math.round(((abgr >> 8) & 255) * multG + add * 0.92), 14, 255);
-    const b = clamp(Math.round(((abgr >> 16) & 255) * multB + add * 0.72), 26, 255);
-    return (0xff000000 | r | (g << 8) | (b << 16)) >>> 0;
-  }
-  const INK = 0xff261b29; // #291b26 crisp dark iso plum outline
-  function outline() {
-    // True 2:1 isometric projection:
-    // Project front-left wall plane with slope dy = +0.40 * dx, and extrude receding 3D volume
-    // along the true 2:1 isometric depth axis (+1, -0.5) with sunlit Top, mid Left, cool-dark Right faces!
-    const tmp = new Uint32Array(S * S);
-    const kind = new Uint8Array(S * S); // 1=front-left, 2=side-right(dark), 3=top(bright), 4=edge-seam
-    const sxScale = SCALE;
-    const syScale = SCALE;
-    const shearY = 0.42; // classic ~2:1 iso left face angle
-    const offX = S * 0.5 - (W * 0.5) * sxScale - DEPTH * 0.45;
-    const offY = S * 0.5 - (W * 0.5) * syScale + DEPTH * 0.25;
-    // Step 1: Extrude back-to-front along (+dx, -dx/2)
-    for (let k = DEPTH; k >= 1; k--) {
-      const ex = k;
-      const ey = -Math.round(k * 0.5);
-      const isBackRim = k === DEPTH;
-      for (let y = 1; y < W - 1; y++) {
-        const row = y * W;
-        for (let x = 1; x < W - 1; x++) {
-          const v = front[row + x];
-          if (!v) continue;
-          const ox = Math.round(offX + x * sxScale + ex);
-          const oy = Math.round(offY + y * syScale + (x - W * 0.5) * shearY * sxScale + ey);
-          if (ox < 2 || oy < 2 || ox >= S - 2 || oy >= S - 2) continue;
-          const idx = oy * S + ox;
-          // Distinguish upward-facing TOP surface vs receding RIGHT-side shadow wall!
-          const exposedTop = !front[(y - 1) * W + x];
-          const exposedRight = !front[row + x + 1];
-          if (exposedTop) {
-            tmp[idx] = tint(v, 1.12, 1.10, 1.02, 26 + (isBackRim ? -10 : 0));
-            kind[idx] = 3;
-          } else if (exposedRight) {
-            tmp[idx] = tint(v, 0.56, 0.52, 0.68, -4);
-            kind[idx] = 2;
-          } else if (isBackRim) {
-            tmp[idx] = tint(v, 0.64, 0.60, 0.74, -2);
-            kind[idx] = 2;
+      if (bi < 0) return false;
+      s = hi; const l = Math.sqrt(P[bi] * P[bi] + P[bi + 1] * P[bi + 1] + P[bi + 2] * P[bi + 2]); hnx = P[bi] / l; hny = P[bi + 1] / l; hnz = P[bi + 2] / l;
+    } else if (p.k === 1 || p.k === 3) {
+      const q = p.q, ux = ox - q[0], uy = oy - q[1], kk = q[5], w0 = q[4] + kk * (oz - q[2]);
+      const A = dx * dx + dy * dy - kk * kk * dz * dz, B = ux * dx + uy * dy - kk * dz * w0, C = ux * ux + uy * uy - w0 * w0;
+      const D = B * B - A * C;
+      if (D < 0 || A < 1e-9) return false;
+      const sq = Math.sqrt(D), sa = (-B - sq) / A, sb = (-B + sq) / A;
+      let za = (q[2] - oz) / dz, zb = (q[3] - oz) / dz;
+      if (za > zb) { const w = za; za = zb; zb = w; }
+      const lo = sa > za ? sa : za;
+      if (sb >= zb) {
+        if (zb < lo) return false;
+        s = zb; hnx = 0; hny = 0; hnz = dz > 0 ? 1 : -1;
+        if (p.k === 3) {
+          const x = ux + s * dx, y = uy + s * dy, ri = q[4] + kk * (q[3] - q[2]) - q[6];
+          if (x * x + y * y < ri * ri) { // 器の内側
+            hin = true;
+            const v0 = w0 - q[6], Bi = ux * dx + uy * dy - kk * dz * v0, Ci = ux * ux + uy * uy - v0 * v0;
+            const Di = Bi * Bi - A * Ci, wall = Di > 0 ? (-Bi - Math.sqrt(Di)) / A : -1e9, sf = (q[7] - oz) / dz;
+            if (sf >= wall) { s = sf; hnx = 0; hny = 0; hnz = 1; }
+            else {
+              s = wall;
+              const wx = ux + s * dx, wy = uy + s * dy, l = Math.hypot(wx, wy) || 1;
+              hnx = -wx / l; hny = -wy / l; hnz = 0.15;
+            }
           }
         }
+      } else {
+        if (sb < lo) return false;
+        s = sb;
+        const x = ux + s * dx, y = uy + s * dy, r = q[4] + kk * (oz + s * dz - q[2]);
+        const l = Math.sqrt(x * x + y * y + kk * kk * r * r) || 1;
+        hnx = x / l; hny = y / l; hnz = -kk * r / l;
       }
+    } else {
+      const c = p.c, e = p.e, rx = e[0], ry = e[1], rz = e[2];
+      const x = (ox - c[0]) / rx, y = (oy - c[1]) / ry, z = (oz - c[2]) / rz, ex = dx / rx, ey = dy / ry, ez = dz / rz;
+      const A = ex * ex + ey * ey + ez * ez, B = x * ex + y * ey + z * ez, C = x * x + y * y + z * z - 1, D = B * B - A * C;
+      if (D < 0) return false;
+      s = (-B + Math.sqrt(D)) / A;
+      const nx = (x + s * ex) / rx, ny = (y + s * ey) / ry, nz = (z + s * ez) / rz, l = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+      hnx = nx / l; hny = ny / l; hnz = nz / l;
     }
-    // Step 2: Paint crisp front-left isometric wall plane!
-    for (let y = 1; y < W - 1; y++) {
-      const row = y * W;
-      for (let x = 1; x < W - 1; x++) {
-        const v = front[row + x];
-        if (!v) continue;
-        const ox = Math.round(offX + x * sxScale);
-        const oy = Math.round(offY + y * syScale + (x - W * 0.5) * shearY * sxScale);
-        if (ox < 2 || oy < 2 || ox >= S - 2 || oy >= S - 2) continue;
-        const idx = oy * S + ox;
-        // Subtle crisp corner bevel line separating front-left face from sunlit top & shaded right
-        const topEdge = !front[(y - 1) * W + x];
-        const rightEdge = !front[row + x + 1];
-        if (topEdge) {
-          tmp[idx] = tint(v, 1.08, 1.06, 1.02, 16);
-          kind[idx] = 1;
-        } else if (rightEdge) {
-          tmp[idx] = tint(v, 0.78, 0.74, 0.86, 0);
-          kind[idx] = 4;
-        } else {
-          tmp[idx] = v;
-          kind[idx] = 1;
-        }
-      }
-    }
-    // Step 3: Fill tiny 1px rounding gaps caused by shear resampling without blurring
-    const fill = tmp.slice();
-    for (let y = 2; y < S - 2; y++) {
-      const row = y * S;
-      for (let x = 2; x < S - 2; x++) {
-        const i = row + x;
-        if (fill[i]) continue;
-        const l = fill[i - 1], r = fill[i + 1], u = fill[i - S], d = fill[i + S];
-        if ((l && r) || (u && d)) {
-          tmp[i] = l || u || r || d;
-        }
-      }
-    }
-    // Step 4: Copy pixels + crisp 1px dark plum outer silhouette outline
-    for (let y = 1; y < S - 1; y++) {
-      const row = y * S;
-      for (let x = 1; x < S - 1; x++) {
-        const i = row + x;
-        if (tmp[i]) px[i] = tmp[i];
-        else if (tmp[i - 1] || tmp[i + 1] || tmp[i - S] || tmp[i + S]) px[i] = INK;
-      }
-    }
+    hs = s; hlx = ox + s * dx; hly = oy + s * dy; hlz = oz + s * dz;
+    return true;
   }
-  const drawFrame = function(frame) {
-      const t = (frame % 48) / 48;
-      // Scenic autumn sky rounded frame
-      rbox(36, 36, 30, 29, 8, (x, y) => y < 25 ? 'sk0' : y < 38 ? 'sk1' : 'sk2');
-      // Layered vibrant crimson & gold autumn foliage valley hills!
-      for (let y = 32; y <= 63; y++) {
-        for (let x = 7; x <= 64; x++) {
-          if (!get(x, y)) continue;
-          const h1 = 36 + Math.sin(x * 0.14) * 5;
-          const h2 = 46 + Math.sin(x * 0.18 + 2) * 5;
-          if (y > h2) pt(x, y, h2 > 47 ? 'm0' : (((x + y) >> 2) & 1) ? 'm1' : 'm2');
-          else if (y > h1) pt(x, y, (((x >> 2) + (y >> 1)) & 1) ? 'm2' : 'm3');
+
+  function put(x, y, c) { if (x >= 1 && y >= 1 && x < size - 1 && y < size - 1) buf[y * size + x] = c; }
+  function render(t) {
+    prims = []; sparks = []; stamps = []; mist = []; curM = null; curT = null; nid = 0; gid = 0; strong = false;
+    build(t, S);
+    const lx = MIRROR ? LY : LX, ly = MIRROR ? LX : LY;
+    LL = Math.hypot(LX, LY, LZ);
+    col.fill(0); dep.fill(-1e9); oid.fill(0); hard.fill(0); buf.fill(0);
+    for (const p of prims) p.far = p.bc[0] + p.bc[1] + p.bc[2] + p.r * 1.75;
+    prims.sort((a, b) => b.far - a.far);
+    for (const p of prims) {
+      const bx = OX + K * (p.bc[0] - p.bc[1]), by = OY + K * ((p.bc[0] + p.bc[1]) * 0.5 - p.bc[2]);
+      let rx = K * p.r * 1.4143 + 1, ry = K * p.r * 1.2248 + 1;
+      if (p.h) {
+        let a = p.h[0], b = p.h[1], c = p.h[2];
+        const m = p.M;
+        if (m) {
+          const u = a, v = b, w = c;
+          a = Math.abs(m[0]) * u + Math.abs(m[1]) * v + Math.abs(m[2]) * w;
+          b = Math.abs(m[3]) * u + Math.abs(m[4]) * v + Math.abs(m[5]) * w;
+          c = Math.abs(m[6]) * u + Math.abs(m[7]) * v + Math.abs(m[8]) * w;
+        }
+        rx = Math.min(rx, K * (a + b) + 1); ry = Math.min(ry, K * ((a + b) * 0.5 + c) + 1);
+      }
+      const xa = Math.max(2, Math.floor(bx - rx)), xb = Math.min(size - 3, Math.ceil(bx + rx));
+      const ya = Math.max(2, Math.floor(by - ry)), yb = Math.min(size - 3, Math.ceil(by + ry));
+      const M = p.M, far = p.bc[0] + p.bc[1] + p.bc[2] + p.r * 1.75; // これより手前が描かれた点は計算を省く
+      for (let y = ya; y <= yb; y++) {
+        for (let x = xa; x <= xb; x++) {
+          const sx = (x + 0.5 - OX) / K, sy = (y + 0.5 - OY) / K;
+          const X0 = sy + sx * 0.5, Y0 = sy - sx * 0.5;
+          if (dep[y * size + x] >= far || !hit(p, X0, Y0)) continue;
+          const i = y * size + x, dv = X0 + Y0 + 3 * hs;
+          if (dv <= dep[i]) continue;
+          let nx = hnx, ny = hny, nz = hnz;
+          if (M) { nx = M[0] * hnx + M[1] * hny + M[2] * hnz; ny = M[3] * hnx + M[4] * hny + M[5] * hnz; nz = M[6] * hnx + M[7] * hny + M[8] * hnz; }
+          let r = p.mat;
+          if (p.pat) { r = p.pat(hlx, hly, hlz, hin, hnz); if (!r) continue; }
+          dep[i] = dv; oid[i] = p.id; hard[i] = p.s ? 1 : 0;
+          col[i] = r[shade((nx * lx + ny * ly + nz * LZ) / LL)];
+          lin[i] = r[0];
         }
       }
-      // Diagonal steel cable crossing gorge
-      line(7, 25, 64, 15, 'c', 1.6);
-      // Little red gondola cabin gliding steadily across cable!
-      const gx = 16 + t * 38;
-      const gy = 23 - t * 6.5;
-      line(gx, gy, gx, gy + 8, 'c', 1.4);
-      rbox(gx, gy + 13, 6.2, 5.2, 2.0, (x, y, u, v) => v < 0 ? 'gl' : u < 0 ? 'r2' : 'r1');
-      // Drifting crimson maple leaves fluttering in valley breeze!
-      for (let i = 0; i < 4; i++) {
-        const u = (t + i * 0.25) % 1;
-        const lx = 18 + i * 11 + Math.sin(u * Math.PI * 2 + i) * 4;
-        const ly = 34 + u * 24;
-        disc(lx, ly, 1.8, i & 1 ? 'm3' : 'r2');
+    }
+    // 立体どうしの境目に濃い線を入れる
+    const near = [-1, 1, -size, size];
+    for (let y = 1; y < size - 1; y++) {
+      for (let x = 1; x < size - 1; x++) {
+        const i = y * size + x;
+        if (!col[i]) continue;
+        let c = col[i];
+        for (let k = 0; k < 4; k++) {
+          const j = i + near[k];
+          if (col[j] && oid[j] !== oid[i] && dep[j] > dep[i] + (hard[j] ? 0.6 : 7)) { c = lin[j]; break; }
+        }
+        buf[i] = c;
       }
-      outline('K');
-    };
-  return function(frame = 0) {
-    px.fill(0);
-    front.fill(0);
-    drawFrame(frame | 0);
+    }
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const i = y * size + x;
+        if (col[i]) continue;
+        if ((x > 0 && col[i - 1]) || (x < size - 1 && col[i + 1]) || (y > 0 && col[i - size]) || (y < size - 1 && col[i + size])) buf[i] = OUT;
+      }
+    }
+    for (const s of stamps) {
+      if (s[0] === 0) {
+        const rows = s[4], w = rows[0].length, h = rows.length;
+        for (let j = 0; j < h; j++) for (let k = 0; k < w; k++) {
+          const ch = rows[j][k];
+          if (ch === ".") continue;
+          const x = s[1] - (w >> 1) + k, y = s[2] - (h >> 1) + j, i = y * size + x;
+          if (col[i] && dep[i] <= s[3]) put(x, y, s[5][ch]);
+        }
+      } else {
+        const a = s[1], b = s[2], n = Math.max(Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1]), 1);
+        for (let k = 0; k <= n; k++) {
+          const x = Math.round(a[0] + (b[0] - a[0]) * k / n), y = Math.round(a[1] + (b[1] - a[1]) * k / n);
+          if (!col[y * size + x] || dep[y * size + x] <= a[2] + (b[2] - a[2]) * k / n + s[4]) put(x, y, s[3]);
+        }
+      }
+    }
+    for (const m of mist) {
+      for (const d of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const x = m[0] + d[0], y = m[1] + d[1];
+        if (!buf[y * size + x]) put(x, y, MISTL);
+      }
+    }
+    for (const m of mist) put(m[0], m[1], MIST);
+    for (const q of sparks) {
+      const r = q[2];
+      if (q[4]) { put(q[0], q[1], q[3]); continue; }
+      put(q[0], q[1], WHITE);
+      for (let k = 1; k <= r; k++) {
+        const c = k === r ? q[3] : WHITE;
+        put(q[0] - k, q[1], c); put(q[0] + k, q[1], c); put(q[0], q[1] - k, c); put(q[0], q[1] + k, c);
+      }
+    }
+    if (MIRROR) {
+      for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) px[y * size + x] = buf[y * size + size - 1 - x];
+    } else px.set(buf);
     ctx.putImageData(img, 0, 0);
-    return cv;
+  }
+
+
+  const TAU = Math.PI * 2;
+  // 八面体の結晶（面ごとに明暗がつく）
+  function gem(S, x, y, z, rx, ry, rz, mat, pat) {
+    const pl = [];
+    for (const i of [-1, 1]) for (const j of [-1, 1]) for (const k of [-1, 1]) {
+      const a = i / rx, b = j / ry, c = k / rz;
+      pl.push([a, b, c, 1 + a * x + b * y + c * z]);
+    }
+    S.pl(pl, [x, y, z], Math.max(rx, ry, rz), mat, pat);
+  }
+  function circle(n, r, fn) {
+    const p = [];
+    for (let i = 0; i < n; i++) p.push(fn(Math.cos(i / n * TAU) * r, Math.sin(i / n * TAU) * r));
+    return p;
+  }
+
+OY = 49; K = 0.82;
+const rock = ramp("#a88a6e", 0.55), rockD = ramp("#7c6252", 0.55), soil = ramp("#8a5a3c", 0.5), moss = ramp("#c9973c", 0.45), river = ramp("#48a8d8", 0.45), foam = ramp("#d4f2ff", 0.2);
+const red = ramp("#d8402e", 0.5), orange = ramp("#ee8426", 0.5), yellow = ramp("#f4bc30", 0.45), pine = ramp("#3f7a48", 0.5), trunk = ramp("#6c4430", 0.5);
+const car = ramp("#e43a3a", 0.5), carD = ramp("#a8242e", 0.45), win = ramp("#bfe8ff", 0.3), steel = ramp("#b8bccc", 0.55), cable = ramp("#3a3448", 0.4);
+function tree(S, x, y, z, r, c) {
+  S.line_(() => S.grp(() => {
+    S.cyl(x, y, z, z + 2.4, 1, 1, trunk);
+    S.ell(x, y, z + 2 + r, r, r, r * 1.15, c, (px0, py0, pz0) => (((px0 * 5 + py0 * 3 + pz0 * 7 + 400) | 0) % 9 === 0) ? yellow : c);
+  }));
+}
+function strata(x, y, z) { return ((z + Math.sin((x + y) * 0.5) * 1.4 + 40) % 6 < 1.2) ? rockD : rock; }
+function build(t, S) {
+  const p = t / 48 * TAU, m = -Math.cos(p) * 12;
+  // 谷底と川
+  S.box(0, 0, 3, 24, 19, 3, soil, (x, y, z, i, nz) => {
+    const bank = x - Math.sin(y * 0.2) * 3;
+    if (nz > 0.5) {
+      if (Math.abs(bank) < 4.6) return ((y - t * 0.5 + 96) % 8 < 1.6 && Math.abs(bank) < 3) ? foam : river;
+      return ((x * 3 + y * 7 + 500 | 0) % 7 < 2) ? orange : moss;
+    }
+    if (y > 18 && Math.abs(bank) < 4.6 && z > 2) return river;
+    return z > 4.6 ? moss : soil;
+  });
+  // 両岸の崖
+  for (const s of [-1, 1]) {
+    S.line_(() => S.box(s * 18.5, -4, 12, 5.5, 13, 6, rock, (x, y, z, i, nz) => nz > 0.5 ? (((x * 5 + y * 3 + 500 | 0) % 8 < 2) ? orange : moss) : strata(x, y, z)));
+  }
+  tree(S, -19, -14, 18, 4.6, red);
+  tree(S, -20, -5, 18, 3.6, yellow);
+  tree(S, 20, -14, 18, 4.2, orange);
+  tree(S, -10, -15, 6, 5, orange);
+  tree(S, 8, -14, 6, 4.4, red);
+  tree(S, -1, -16, 6, 3.6, pine);
+  tree(S, -11, 6, 6, 4.2, red);
+  tree(S, -18, 14, 6, 4.6, orange);
+  tree(S, -9, 15, 6, 3.4, yellow);
+  tree(S, 11, 10, 6, 4, yellow);
+  tree(S, 19, 14, 6, 4.8, red);
+  tree(S, 20, 4, 18, 3.4, yellow);
+  // 支柱とロープ
+  for (const s of [-1, 1]) {
+    S.line_(() => {
+      S.cyl(s * 20, -3, 18, 40, 1.3, 1.1, steel);
+      S.box(s * 20, -0.5, 40, 1.4, 3.6, 1, steel);
+    });
+  }
+  S.line_(() => S.chain([[-24, 2, 40.6], [24, 2, 40.6]], 0.7, 0.7, cable, null, 0.8));
+  // ゴンドラ
+  S.line_(() => S.chain([[m, 2, 40], [m, 2, 34]], 0.9, 0.9, cable, null, 0.8));
+  S.line_(() => {
+    S.box(m, 2, 27.5, 7, 5, 5.5, car, (x, y, z) => {
+      if (z > 26.6 && z < 31.6) {
+        if (y > 6.4) return (Math.abs(x - m) < 0.8 || Math.abs(x - m) > 5.8) ? car : win;
+        if (x > m + 6.4) return Math.abs(y - 2) > 3.8 ? car : win;
+      }
+      return z < 23.6 ? carD : car;
+    });
+    S.box(m, 2, 33.6, 7.8, 5.8, 0.9, steel);
+  });
+  S.line([m - 3.6, 7.2, 30.4], [m - 2, 7.2, 27.8], hx("#ffffff"), 4);
+  // 舞う葉
+  for (let k = 0; k < 7; k++) {
+    const q = ((t + k * 7) % 48) / 48;
+    const s = S.scr(-18 + k * 6 + Math.sin(q * TAU + k) * 3, 12 - (k % 3) * 6, 44 - q * 34);
+    const c = hx(["#e43c2c", "#f58a1e", "#ffc42e"][k % 3]), flip = (t + k * 3) % 8 < 4;
+    S.dot(s[0], s[1], c);
+    S.dot(s[0] + 1, s[1] + (flip ? 0 : 1), c);
+    S.dot(s[0], s[1] + (flip ? -1 : 1), c);
+  }
+}
+
+  const cache = [];
+  return function(frame = 0) {
+    const t = ((Math.floor(frame) % N) + N) % N;
+    if (cache[t]) { px.set(cache[t]); ctx.putImageData(img, 0, 0); }
+    else { render(t); cache[t] = px.slice(); }
+    return canvas;
   };
 })();
 return autumn_mountain_ropeway_iso;
 },
 function(){
 const ice_crystal_bridge_iso = (() => {
-  // 透き通る氷結晶の細橋 iso (2:1 isometric 3D projection, 80px)
-  const S = 80;
-  const W = 72;
-  const DEPTH = 10;
-  const SCALE = 0.8;
-  const PAL = {"K":"#162038","c0":"#16458a","c1":"#2d82d9","c2":"#6ec4ff","c3":"#c8f2ff","c4":"#ffffff"};
-  const cv = document.createElement("canvas");
-  cv.width = cv.height = S;
-  const ctx = cv.getContext("2d");
-  const img = ctx.createImageData(S, S);
+  // 透き通る氷結晶の細橋　12fps・48コマ（アイソメトリック立体）
+  // 2:1アイソメ投影。画面の1点ごとに視線(1,1,1)を飛ばし、立体との交点で上面・左面・右面の明暗を決める。
+  const size = 80, N = 48;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  const img = ctx.createImageData(size, size);
   const px = new Uint32Array(img.data.buffer);
-  const front = new Uint32Array(W * W);
-  const P = {};
-  for (const k in PAL) {
-    const n = parseInt(PAL[k].slice(1), 16);
-    P[k] = (0xff000000 | (n >> 16) | (n & 0xff00) | ((n & 255) << 16)) >>> 0;
+  const len = size * size;
+  const col = new Uint32Array(len), lin = new Uint32Array(len), buf = new Uint32Array(len);
+  const dep = new Float32Array(len), oid = new Int16Array(len), hard = new Uint8Array(len);
+  let OX = 40, OY = 52, MIRROR = false, K = 1; // K：画面への拡大率
+
+  function rgb(h) { const n = parseInt(h.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255]; }
+  function pack(c) { return (0xff000000 | (Math.round(c[2]) << 16) | (Math.round(c[1]) << 8) | Math.round(c[0])) >>> 0; }
+  function mix(a, b, k) { return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]; }
+  function hx(h) { return pack(rgb(h)); }
+  // 基準色から5段階（暗→明）の色の階段を作る。影は紫寄り・光は暖色寄りに振る
+  function ramp(h, dk) {
+    const b = rgb(h), d = dk === undefined ? 0.5 : dk, D = [52, 18, 58], L = [255, 248, 224];
+    return [mix(b, D, d), mix(b, D, d * 0.48), b, mix(b, L, 0.24), mix(b, L, 0.55)].map(pack);
   }
-  const B4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
-  function bayer(x, y) { return B4[((y & 3) << 2) | (x & 3)] / 16; }
-  function h2(x, y) {
-    let h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263);
-    h = Math.imul(h ^ (h >>> 13), 1274126177);
-    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+  function flat(h) { const c = hx(h); return [c, c, c, c, c]; }
+  const OUT = hx("#251728"), WHITE = hx("#ffffff"), MIST = hx("#f4f6ff"), MISTL = hx("#968db3");
+
+  function Rz(a) { const c = Math.cos(a), s = Math.sin(a); return [c, -s, 0, s, c, 0, 0, 0, 1]; }
+  function Rx(a) { const c = Math.cos(a), s = Math.sin(a); return [1, 0, 0, 0, c, -s, 0, s, c]; }
+  function Ry(a) { const c = Math.cos(a), s = Math.sin(a); return [c, 0, s, 0, 1, 0, -s, 0, c]; }
+  function mul(A, B) {
+    const o = [];
+    for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) o.push(A[r * 3] * B[c] + A[r * 3 + 1] * B[3 + c] + A[r * 3 + 2] * B[6 + c]);
+    return o;
   }
-  function col(c) { return typeof c === "number" ? c : P[c] || 0; }
-  function pt(x, y, c) {
-    const xi = Math.round(x), yi = Math.round(y);
-    if (xi < 1 || yi < 1 || xi >= W - 1 || yi >= W - 1) return;
-    const v = col(c); if (v) front[yi * W + xi] = v;
-  }
-  function get(x, y) {
-    const xi = Math.round(x), yi = Math.round(y);
-    if (xi < 0 || yi < 0 || xi >= W || yi >= W) return 0;
-    return front[yi * W + xi];
-  }
-  function rect(x, y, w, h, c) {
-    const x0 = Math.round(x), y0 = Math.round(y), x1 = x0 + Math.round(w), y1 = y0 + Math.round(h);
-    const v = col(c); if (!v) return;
-    for (let j = y0; j < y1; j++) if (j >= 1 && j < W - 1)
-      for (let i = x0; i < x1; i++) if (i >= 1 && i < W - 1) front[j * W + i] = v;
-  }
-  function disc(cx, cy, r, c) {
-    const rr = r * r;
-    for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++)
-      for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++) {
-        const dx = x - cx, dy = y - cy;
-        if (dx * dx + dy * dy <= rr) pt(x, y, typeof c === "function" ? c(x, y, dx, dy) : c);
-      }
-  }
-  function oval(cx, cy, rx, ry, c) {
-    if (rx <= 0 || ry <= 0) return;
-    for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++)
-      for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) {
-        const u = (x - cx) / rx, v = (y - cy) / ry;
-        if (u * u + v * v <= 1) pt(x, y, typeof c === "function" ? c(x, y, u, v) : c);
-      }
-  }
-  function rotOval(cx, cy, rx, ry, ang, c) {
-    const ca = Math.cos(-ang), sa = Math.sin(-ang), br = Math.max(rx, ry) + 1;
-    for (let y = Math.floor(cy - br); y <= Math.ceil(cy + br); y++)
-      for (let x = Math.floor(cx - br); x <= Math.ceil(cx + br); x++) {
-        const dx = x - cx, dy = y - cy;
-        const u = (dx * ca - dy * sa) / rx, v = (dx * sa + dy * ca) / ry;
-        if (u * u + v * v <= 1) pt(x, y, typeof c === "function" ? c(x, y, u, v) : c);
-      }
-  }
-  function line(x0, y0, x1, y1, c, th) {
-    const dx = x1 - x0, dy = y1 - y0, n = Math.max(1, Math.ceil(Math.hypot(dx, dy) * 2));
-    const r = th ? th * 0.5 : 0;
-    for (let i = 0; i <= n; i++) {
-      const t = i / n, x = x0 + dx * t, y = y0 + dy * t;
-      if (r > 0.6) disc(x, y, r, typeof c === "function" ? c(x, y, t) : c);
-      else pt(x, y, typeof c === "function" ? c(x, y, t) : c);
-    }
-  }
-  function cap(x0, y0, x1, y1, r0, r1, c) {
-    const dx = x1 - x0, dy = y1 - y0, l2 = dx * dx + dy * dy || 1, rm = Math.max(r0, r1) + 1;
-    for (let y = Math.floor(Math.min(y0, y1) - rm); y <= Math.ceil(Math.max(y0, y1) + rm); y++)
-      for (let x = Math.floor(Math.min(x0, x1) - rm); x <= Math.ceil(Math.max(x0, x1) + rm); x++) {
-        const t = clamp(((x - x0) * dx + (y - y0) * dy) / l2, 0, 1);
-        const cx = x0 + dx * t, cy = y0 + dy * t, r = r0 + (r1 - r0) * t, d = Math.hypot(x - cx, y - cy);
-        if (d <= r) pt(x, y, typeof c === "function" ? c(x, y, t, d / (r || 1), x - cx, y - cy) : c);
-      }
-  }
-  function poly(pts, c) {
-    let minX = W, minY = W, maxX = 0, maxY = 0;
+
+  let prims = [], sparks = [], stamps = [], mist = [], curM = null, curT = null;
+  let nid = 0, gid = 0, strong = false;
+  function bounds(pts) {
+    let a = 1e9, b = 1e9, c = 1e9, d = -1e9, e = -1e9, f = -1e9;
     for (const p of pts) {
-      if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
-      if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
+      if (p[0] < a) a = p[0]; if (p[0] > d) d = p[0];
+      if (p[1] < b) b = p[1]; if (p[1] > e) e = p[1];
+      if (p[2] < c) c = p[2]; if (p[2] > f) f = p[2];
     }
-    for (let y = Math.floor(minY); y <= Math.ceil(maxY); y++)
-      for (let x = Math.floor(minX); x <= Math.ceil(maxX); x++) {
-        let inside = false;
-        for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-          const xi = pts[i][0], yi = pts[i][1], xj = pts[j][0], yj = pts[j][1];
-          if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) inside = !inside;
+    return [[(a + d) / 2, (b + e) / 2, (c + f) / 2], Math.hypot(d - a, e - b, f - c) / 2, [(d - a) / 2, (e - b) / 2, (f - c) / 2]];
+  }
+  function world(x, y, z) {
+    if (!curM) return [x, y, z];
+    const m = curM, t = curT;
+    return [m[0] * x + m[1] * y + m[2] * z + t[0], m[3] * x + m[4] * y + m[5] * z + t[1], m[6] * x + m[7] * y + m[8] * z + t[2]];
+  }
+  function scr(x, y, z) {
+    const w = world(x, y, z);
+    return [Math.round(OX + K * (w[0] - w[1])), Math.round(OY + K * ((w[0] + w[1]) * 0.5 - w[2])), w[0] + w[1] + w[2]];
+  }
+  function add(k, o) {
+    const pl = o.pl ? Float64Array.from(o.pl) : null;
+    prims.push({ k, pl, q: o.q || null, e: o.e || null, c: o.c, r: o.r, h: o.h || null, mat: o.mat, pat: o.pat || null, M: curM, t: curT, id: gid || ++nid, s: strong, bc: world(o.c[0], o.c[1], o.c[2]), far: 0, dn: null });
+  }
+  function polyPlanes(pts, ax) { // 凸多角形(反時計回り)の各辺から平面を作る
+    const out = [], n = pts.length;
+    for (let i = 0; i < n; i++) {
+      const p = pts[i], q = pts[(i + 1) % n];
+      let ex = q[0] - p[0], ey = q[1] - p[1];
+      const l = Math.hypot(ex, ey); ex /= l; ey /= l;
+      const a = ey, b = -ex, d = a * p[0] + b * p[1];
+      out.push(ax === 0 ? [a, b, 0, d] : ax === 1 ? [a, 0, b, d] : [0, a, b, d]);
+    }
+    return out;
+  }
+  function prism(ax, u0, u1, pts, mat, pat) {
+    const cap = ax === 0 ? [[0, 0, 1, u1], [0, 0, -1, -u0]] : ax === 1 ? [[0, 1, 0, u1], [0, -1, 0, -u0]] : [[1, 0, 0, u1], [-1, 0, 0, -u0]];
+    const to3 = (p, u) => ax === 0 ? [p[0], p[1], u] : ax === 1 ? [p[0], u, p[1]] : [u, p[0], p[1]];
+    const [c, r, h] = bounds(pts.map(p => to3(p, u0)).concat(pts.map(p => to3(p, u1))));
+    add(0, { pl: polyPlanes(pts, ax).concat(cap).flat(), c, r, h, mat, pat });
+  }
+  const S = {
+    // world = M * local + t（pivotを中心に回す）
+    rot(M, pivot, move) {
+      const p = pivot, v = move || [0, 0, 0];
+      curM = M;
+      curT = [p[0] - (M[0] * p[0] + M[1] * p[1] + M[2] * p[2]) + v[0], p[1] - (M[3] * p[0] + M[4] * p[1] + M[5] * p[2]) + v[1], p[2] - (M[6] * p[0] + M[7] * p[1] + M[8] * p[2]) + v[2]];
+    },
+    end() { curM = null; curT = null; },
+    grp(fn, line) { const g = gid, s = strong; gid = g || ++nid; strong = line || s; fn(); gid = g; strong = s; },
+    line_(fn) { const s = strong; strong = true; fn(); strong = s; }, // 手前の部品に輪郭線を付ける
+    pl(planes, c, r, mat, pat) { add(0, { pl: planes.flat(), c, r, mat, pat }); },
+    box(cx, cy, cz, a, b, c, mat, pat) {
+      const pl = [1, 0, 0, cx + a, -1, 0, 0, -(cx - a), 0, 1, 0, cy + b, 0, -1, 0, -(cy - b), 0, 0, 1, cz + c, 0, 0, -1, -(cz - c)];
+      add(0, { pl, c: [cx, cy, cz], r: Math.hypot(a, b, c), h: [a, b, c], mat, pat });
+    },
+    vpr(z0, z1, pts, mat, pat) { prism(0, z0, z1, pts, mat, pat); },
+    ypr(y0, y1, pts, mat, pat) { prism(1, y0, y1, pts, mat, pat); }, // pts は xz
+    xpr(x0, x1, pts, mat, pat) { prism(2, x0, x1, pts, mat, pat); }, // pts は yz
+    oval(cx, cy, z0, z1, rx, ry, mat, pat) {
+      const pts = [];
+      for (let i = 0; i < 24; i++) { const a = i * Math.PI / 12; pts.push([cx + Math.cos(a) * rx, cy + Math.sin(a) * ry]); }
+      prism(0, z0, z1, pts, mat, pat);
+    },
+    cyl(cx, cy, z0, z1, r0, r1, mat, pat) {
+      add(1, { c: [cx, cy, (z0 + z1) / 2], q: [cx, cy, z0, z1, r0, (r1 - r0) / (z1 - z0)], r: Math.hypot(Math.max(r0, r1), (z1 - z0) / 2), h: [Math.max(r0, r1), Math.max(r0, r1), (z1 - z0) / 2], mat, pat });
+    },
+    // 器：外側の円すい台に、厚みwの壁と高さzfの中身（底）を持たせる
+    tube(cx, cy, z0, z1, r0, r1, w, zf, mat, pat) {
+      add(3, { c: [cx, cy, (z0 + z1) / 2], q: [cx, cy, z0, z1, r0, (r1 - r0) / (z1 - z0), w, zf], h: [Math.max(r0, r1), Math.max(r0, r1), (z1 - z0) / 2], r: Math.hypot(Math.max(r0, r1), (z1 - z0) / 2), mat, pat });
+    },
+    ell(cx, cy, cz, rx, ry, rz, mat, pat) { add(2, { c: [cx, cy, cz], e: [rx, ry, rz], h: [rx, ry, rz], r: Math.max(rx, ry, rz), mat, pat }); },
+    ball(p, r, mat, pat) { S.ell(p[0], p[1], p[2], r, r, r, mat, pat); },
+    chain(pts, r0, r1, mat, pat, step) { // 点列に沿って球を並べる（ひも・手足・しっぽ）
+      const seg = []; let tot = 0;
+      for (let i = 0; i < pts.length - 1; i++) { const l = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1], pts[i + 1][2] - pts[i][2]); seg.push(l); tot += l; }
+      const st = step || Math.max(0.8, Math.min(r0, r1) * 0.7), n = Math.max(1, Math.ceil(tot / st));
+      S.grp(() => {
+        for (let j = 0; j <= n; j++) {
+          let d = tot * j / n, i = 0;
+          while (i < seg.length - 1 && d > seg[i]) { d -= seg[i]; i++; }
+          const k = seg[i] ? Math.min(1, d / seg[i]) : 0, a = pts[i], b = pts[i + 1] || a, r = r0 + (r1 - r0) * j / n;
+          S.ell(a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, r, r, r, typeof mat === "function" ? mat(j / n, j) : mat, pat);
         }
-        if (inside) pt(x, y, typeof c === "function" ? c(x, y) : c);
+      });
+    },
+    // 表面に貼る小さなドット絵（目・口など）。手前の部品に隠れる
+    stamp(p, rows, pal, tol, dx, dy) { const s = scr(p[0], p[1], p[2]); stamps.push([0, s[0] + (dx || 0), s[1] + (dy || 0), s[2] + (tol === undefined ? 4 : tol), rows, pal]); },
+    line(p, q, c, tol) { stamps.push([1, scr(p[0], p[1], p[2]), scr(q[0], q[1], q[2]), c, tol === undefined ? 3 : tol]); },
+    path(pts, c, tol) { for (let i = 1; i < pts.length; i++) S.line(pts[i - 1], pts[i], c, tol); },
+    dot(x, y, c) { sparks.push([x, y, 0, c, 1]); },
+    spark(x, y, r, c) { sparks.push([x, y, r, c || hx("#ffe66d")]); },
+    glint(p, c, dx, dy) { const s = scr(p[0], p[1], p[2]); sparks.push([s[0] + (dx || 0), s[1] + (dy || 0), 0, c || WHITE, 1]); },
+    star(p, r, c) { const s = scr(p[0], p[1], p[2]); S.spark(s[0], s[1], r, c); },
+    tw(f, at, p, c) { const t = (f - at + 48) % 48; if (t < 8) S.star(p, [0, 1, 2, 3, 3, 2, 1, 0][t], c); },
+    steam(p, h, f, seed) {
+      const s = scr(p[0], p[1], p[2]);
+      for (let k = 0; k < h; k++) {
+        if ((k - Math.floor(f / 2) + seed * 5 + 48) % 12 >= 8) continue;
+        const x = Math.round(s[0] + Math.sin(k * 0.5 - f * Math.PI / 12 + seed) * 1.7);
+        mist.push([x, s[1] - k]);
+        if (k < h - 4) mist.push([x + 1, s[1] - k]);
       }
-  }
-  function rbox(cx, cy, hw, hh, r, c) {
-    for (let y = Math.floor(cy - hh); y <= Math.ceil(cy + hh); y++)
-      for (let x = Math.floor(cx - hw); x <= Math.ceil(cx + hw); x++) {
-        const qx = Math.max(Math.abs(x - cx) - (hw - r), 0);
-        const qy = Math.max(Math.abs(y - cy) - (hh - r), 0);
-        if (qx * qx + qy * qy <= r * r) pt(x, y, typeof c === "function" ? c(x, y, (x - cx) / hw, (y - cy) / hh) : c);
+    },
+    puff(x, y, r) { for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) if (Math.abs(i) + Math.abs(j) <= r) mist.push([x + i, y + j]); },
+    scr
+  };
+
+  // 光は左上手前から。上面＝明、左面＝中、右面＝暗
+  let LX = -0.25, LY = 0.5, LZ = 0.8, LL = 1;
+  function shade(l) { return l > 0.93 ? 4 : l > 0.66 ? 3 : l > 0.18 ? 2 : l > -0.42 ? 1 : 0; }
+
+  let hs = 0, hnx = 0, hny = 0, hnz = 0, hlx = 0, hly = 0, hlz = 0, hin = false;
+  function hit(p, X0, Y0) {
+    let ox = X0, oy = Y0, oz = 0, dx = 1, dy = 1, dz = 1;
+    const M = p.M;
+    hin = false;
+    if (M) {
+      const t = p.t, ax = X0 - t[0], ay = Y0 - t[1], az = -t[2];
+      ox = M[0] * ax + M[3] * ay + M[6] * az; oy = M[1] * ax + M[4] * ay + M[7] * az; oz = M[2] * ax + M[5] * ay + M[8] * az;
+      dx = M[0] + M[3] + M[6]; dy = M[1] + M[4] + M[7]; dz = M[2] + M[5] + M[8];
+    }
+    let s;
+    if (p.k === 0) {
+      let lo = -1e9, hi = 1e9, bi = -1;
+      const P = p.pl;
+      let dn = p.dn;
+      if (!dn) { dn = p.dn = new Float64Array(P.length >> 2); for (let i = 0; i < P.length; i += 4) dn[i >> 2] = P[i] * dx + P[i + 1] * dy + P[i + 2] * dz; }
+      for (let i = 0; i < P.length; i += 4) {
+        const den = dn[i >> 2], num = P[i + 3] - (P[i] * ox + P[i + 1] * oy + P[i + 2] * oz);
+        if (den > 1e-9) { const v = num / den; if (v < hi) { hi = v; bi = i; } }
+        else if (den < -1e-9) { const v = num / den; if (v > lo) lo = v; }
+        else if (num < 0) return false;
+        if (hi < lo) return false;
       }
-  }
-  function star(cx, cy, r, c, cCore) {
-    const ri = Math.round(cx), rj = Math.round(cy), rr = Math.round(r);
-    for (let i = -rr; i <= rr; i++) { pt(ri + i, rj, c); pt(ri, rj + i, c); }
-    if (cCore) pt(ri, rj, cCore);
-  }
-  function ramp(arr, v, x, y, amt) {
-    const d = amt ? (bayer(x, y) - 0.5) * amt : 0;
-    return arr[clamp(Math.floor(v * (arr.length - 1) + 0.5 + d), 0, arr.length - 1)];
-  }
-  function tint(abgr, multR, multG, multB, add) {
-    const r = clamp(Math.round((abgr & 255) * multR + add), 18, 255);
-    const g = clamp(Math.round(((abgr >> 8) & 255) * multG + add * 0.92), 14, 255);
-    const b = clamp(Math.round(((abgr >> 16) & 255) * multB + add * 0.72), 26, 255);
-    return (0xff000000 | r | (g << 8) | (b << 16)) >>> 0;
-  }
-  const INK = 0xff261b29; // #291b26 crisp dark iso plum outline
-  function outline() {
-    // True 2:1 isometric projection:
-    // Project front-left wall plane with slope dy = +0.40 * dx, and extrude receding 3D volume
-    // along the true 2:1 isometric depth axis (+1, -0.5) with sunlit Top, mid Left, cool-dark Right faces!
-    const tmp = new Uint32Array(S * S);
-    const kind = new Uint8Array(S * S); // 1=front-left, 2=side-right(dark), 3=top(bright), 4=edge-seam
-    const sxScale = SCALE;
-    const syScale = SCALE;
-    const shearY = 0.42; // classic ~2:1 iso left face angle
-    const offX = S * 0.5 - (W * 0.5) * sxScale - DEPTH * 0.45;
-    const offY = S * 0.5 - (W * 0.5) * syScale + DEPTH * 0.25;
-    // Step 1: Extrude back-to-front along (+dx, -dx/2)
-    for (let k = DEPTH; k >= 1; k--) {
-      const ex = k;
-      const ey = -Math.round(k * 0.5);
-      const isBackRim = k === DEPTH;
-      for (let y = 1; y < W - 1; y++) {
-        const row = y * W;
-        for (let x = 1; x < W - 1; x++) {
-          const v = front[row + x];
-          if (!v) continue;
-          const ox = Math.round(offX + x * sxScale + ex);
-          const oy = Math.round(offY + y * syScale + (x - W * 0.5) * shearY * sxScale + ey);
-          if (ox < 2 || oy < 2 || ox >= S - 2 || oy >= S - 2) continue;
-          const idx = oy * S + ox;
-          // Distinguish upward-facing TOP surface vs receding RIGHT-side shadow wall!
-          const exposedTop = !front[(y - 1) * W + x];
-          const exposedRight = !front[row + x + 1];
-          if (exposedTop) {
-            tmp[idx] = tint(v, 1.12, 1.10, 1.02, 26 + (isBackRim ? -10 : 0));
-            kind[idx] = 3;
-          } else if (exposedRight) {
-            tmp[idx] = tint(v, 0.56, 0.52, 0.68, -4);
-            kind[idx] = 2;
-          } else if (isBackRim) {
-            tmp[idx] = tint(v, 0.64, 0.60, 0.74, -2);
-            kind[idx] = 2;
+      if (bi < 0) return false;
+      s = hi; const l = Math.sqrt(P[bi] * P[bi] + P[bi + 1] * P[bi + 1] + P[bi + 2] * P[bi + 2]); hnx = P[bi] / l; hny = P[bi + 1] / l; hnz = P[bi + 2] / l;
+    } else if (p.k === 1 || p.k === 3) {
+      const q = p.q, ux = ox - q[0], uy = oy - q[1], kk = q[5], w0 = q[4] + kk * (oz - q[2]);
+      const A = dx * dx + dy * dy - kk * kk * dz * dz, B = ux * dx + uy * dy - kk * dz * w0, C = ux * ux + uy * uy - w0 * w0;
+      const D = B * B - A * C;
+      if (D < 0 || A < 1e-9) return false;
+      const sq = Math.sqrt(D), sa = (-B - sq) / A, sb = (-B + sq) / A;
+      let za = (q[2] - oz) / dz, zb = (q[3] - oz) / dz;
+      if (za > zb) { const w = za; za = zb; zb = w; }
+      const lo = sa > za ? sa : za;
+      if (sb >= zb) {
+        if (zb < lo) return false;
+        s = zb; hnx = 0; hny = 0; hnz = dz > 0 ? 1 : -1;
+        if (p.k === 3) {
+          const x = ux + s * dx, y = uy + s * dy, ri = q[4] + kk * (q[3] - q[2]) - q[6];
+          if (x * x + y * y < ri * ri) { // 器の内側
+            hin = true;
+            const v0 = w0 - q[6], Bi = ux * dx + uy * dy - kk * dz * v0, Ci = ux * ux + uy * uy - v0 * v0;
+            const Di = Bi * Bi - A * Ci, wall = Di > 0 ? (-Bi - Math.sqrt(Di)) / A : -1e9, sf = (q[7] - oz) / dz;
+            if (sf >= wall) { s = sf; hnx = 0; hny = 0; hnz = 1; }
+            else {
+              s = wall;
+              const wx = ux + s * dx, wy = uy + s * dy, l = Math.hypot(wx, wy) || 1;
+              hnx = -wx / l; hny = -wy / l; hnz = 0.15;
+            }
           }
         }
+      } else {
+        if (sb < lo) return false;
+        s = sb;
+        const x = ux + s * dx, y = uy + s * dy, r = q[4] + kk * (oz + s * dz - q[2]);
+        const l = Math.sqrt(x * x + y * y + kk * kk * r * r) || 1;
+        hnx = x / l; hny = y / l; hnz = -kk * r / l;
       }
+    } else {
+      const c = p.c, e = p.e, rx = e[0], ry = e[1], rz = e[2];
+      const x = (ox - c[0]) / rx, y = (oy - c[1]) / ry, z = (oz - c[2]) / rz, ex = dx / rx, ey = dy / ry, ez = dz / rz;
+      const A = ex * ex + ey * ey + ez * ez, B = x * ex + y * ey + z * ez, C = x * x + y * y + z * z - 1, D = B * B - A * C;
+      if (D < 0) return false;
+      s = (-B + Math.sqrt(D)) / A;
+      const nx = (x + s * ex) / rx, ny = (y + s * ey) / ry, nz = (z + s * ez) / rz, l = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+      hnx = nx / l; hny = ny / l; hnz = nz / l;
     }
-    // Step 2: Paint crisp front-left isometric wall plane!
-    for (let y = 1; y < W - 1; y++) {
-      const row = y * W;
-      for (let x = 1; x < W - 1; x++) {
-        const v = front[row + x];
-        if (!v) continue;
-        const ox = Math.round(offX + x * sxScale);
-        const oy = Math.round(offY + y * syScale + (x - W * 0.5) * shearY * sxScale);
-        if (ox < 2 || oy < 2 || ox >= S - 2 || oy >= S - 2) continue;
-        const idx = oy * S + ox;
-        // Subtle crisp corner bevel line separating front-left face from sunlit top & shaded right
-        const topEdge = !front[(y - 1) * W + x];
-        const rightEdge = !front[row + x + 1];
-        if (topEdge) {
-          tmp[idx] = tint(v, 1.08, 1.06, 1.02, 16);
-          kind[idx] = 1;
-        } else if (rightEdge) {
-          tmp[idx] = tint(v, 0.78, 0.74, 0.86, 0);
-          kind[idx] = 4;
-        } else {
-          tmp[idx] = v;
-          kind[idx] = 1;
-        }
-      }
-    }
-    // Step 3: Fill tiny 1px rounding gaps caused by shear resampling without blurring
-    const fill = tmp.slice();
-    for (let y = 2; y < S - 2; y++) {
-      const row = y * S;
-      for (let x = 2; x < S - 2; x++) {
-        const i = row + x;
-        if (fill[i]) continue;
-        const l = fill[i - 1], r = fill[i + 1], u = fill[i - S], d = fill[i + S];
-        if ((l && r) || (u && d)) {
-          tmp[i] = l || u || r || d;
-        }
-      }
-    }
-    // Step 4: Copy pixels + crisp 1px dark plum outer silhouette outline
-    for (let y = 1; y < S - 1; y++) {
-      const row = y * S;
-      for (let x = 1; x < S - 1; x++) {
-        const i = row + x;
-        if (tmp[i]) px[i] = tmp[i];
-        else if (tmp[i - 1] || tmp[i + 1] || tmp[i - S] || tmp[i + S]) px[i] = INK;
-      }
-    }
+    hs = s; hlx = ox + s * dx; hly = oy + s * dy; hlz = oz + s * dz;
+    return true;
   }
-  const drawFrame = function(frame) {
-      const t = (frame % 48) / 48;
-      // Graceful arched crystal ice footbridge spanning left to right
-      for (let x = 9; x <= 62; x++) {
-        const u = (x - 35.5) / 26.5;
-        const topY = 38 - (1 - u * u) * 10;
-        const th = 4.5 + u * u * 6.5;
-        for (let y = Math.floor(topY); y <= Math.ceil(topY + th); y++) {
-          const facet = Math.sin(x * 0.55 + y * 0.35);
-          if (y === Math.floor(topY)) pt(x, y, 'c4');
-          else pt(x, y, facet > 0.45 ? 'c3' : facet > -0.2 ? 'c2' : 'c1');
+
+  function put(x, y, c) { if (x >= 1 && y >= 1 && x < size - 1 && y < size - 1) buf[y * size + x] = c; }
+  function render(t) {
+    prims = []; sparks = []; stamps = []; mist = []; curM = null; curT = null; nid = 0; gid = 0; strong = false;
+    build(t, S);
+    const lx = MIRROR ? LY : LX, ly = MIRROR ? LX : LY;
+    LL = Math.hypot(LX, LY, LZ);
+    col.fill(0); dep.fill(-1e9); oid.fill(0); hard.fill(0); buf.fill(0);
+    for (const p of prims) p.far = p.bc[0] + p.bc[1] + p.bc[2] + p.r * 1.75;
+    prims.sort((a, b) => b.far - a.far);
+    for (const p of prims) {
+      const bx = OX + K * (p.bc[0] - p.bc[1]), by = OY + K * ((p.bc[0] + p.bc[1]) * 0.5 - p.bc[2]);
+      let rx = K * p.r * 1.4143 + 1, ry = K * p.r * 1.2248 + 1;
+      if (p.h) {
+        let a = p.h[0], b = p.h[1], c = p.h[2];
+        const m = p.M;
+        if (m) {
+          const u = a, v = b, w = c;
+          a = Math.abs(m[0]) * u + Math.abs(m[1]) * v + Math.abs(m[2]) * w;
+          b = Math.abs(m[3]) * u + Math.abs(m[4]) * v + Math.abs(m[5]) * w;
+          c = Math.abs(m[6]) * u + Math.abs(m[7]) * v + Math.abs(m[8]) * w;
         }
-        // Hanging sharp crystalline icicles beneath bridge arch
-        if (Math.abs(x - 35.5) > 5 && x % 7 === 0) {
-          const len = 5 + ((x * 3) % 8);
-          poly([[x - 2, topY + th], [x + 2, topY + th], [x, topY + th + len]], 'c2');
-          line(x - 1, topY + th, x, topY + th + len, 'c4');
+        rx = Math.min(rx, K * (a + b) + 1); ry = Math.min(ry, K * ((a + b) * 0.5 + c) + 1);
+      }
+      const xa = Math.max(2, Math.floor(bx - rx)), xb = Math.min(size - 3, Math.ceil(bx + rx));
+      const ya = Math.max(2, Math.floor(by - ry)), yb = Math.min(size - 3, Math.ceil(by + ry));
+      const M = p.M, far = p.bc[0] + p.bc[1] + p.bc[2] + p.r * 1.75; // これより手前が描かれた点は計算を省く
+      for (let y = ya; y <= yb; y++) {
+        for (let x = xa; x <= xb; x++) {
+          const sx = (x + 0.5 - OX) / K, sy = (y + 0.5 - OY) / K;
+          const X0 = sy + sx * 0.5, Y0 = sy - sx * 0.5;
+          if (dep[y * size + x] >= far || !hit(p, X0, Y0)) continue;
+          const i = y * size + x, dv = X0 + Y0 + 3 * hs;
+          if (dv <= dep[i]) continue;
+          let nx = hnx, ny = hny, nz = hnz;
+          if (M) { nx = M[0] * hnx + M[1] * hny + M[2] * hnz; ny = M[3] * hnx + M[4] * hny + M[5] * hnz; nz = M[6] * hnx + M[7] * hny + M[8] * hnz; }
+          let r = p.mat;
+          if (p.pat) { r = p.pat(hlx, hly, hlz, hin, hnz); if (!r) continue; }
+          dep[i] = dv; oid[i] = p.id; hard[i] = p.s ? 1 : 0;
+          col[i] = r[shade((nx * lx + ny * ly + nz * LZ) / LL)];
+          lin[i] = r[0];
         }
       }
-      // Sparkling cold frost particles drifting across ice bridge!
-      for (let i = 0; i < 6; i++) {
-        const u = (t + i / 6) % 1;
-        const sx = 10 + u * 52;
-        const uu = (sx - 35.5) / 26.5;
-        const sy = 33 - (1 - uu * uu) * 10 + Math.sin(u * Math.PI * 4 + i) * 3;
-        star(sx, sy, i % 2 === 0 ? 2 : 1, 'c3', 'c4');
+    }
+    // 立体どうしの境目に濃い線を入れる
+    const near = [-1, 1, -size, size];
+    for (let y = 1; y < size - 1; y++) {
+      for (let x = 1; x < size - 1; x++) {
+        const i = y * size + x;
+        if (!col[i]) continue;
+        let c = col[i];
+        for (let k = 0; k < 4; k++) {
+          const j = i + near[k];
+          if (col[j] && oid[j] !== oid[i] && dep[j] > dep[i] + (hard[j] ? 0.6 : 7)) { c = lin[j]; break; }
+        }
+        buf[i] = c;
       }
-      outline('K');
-    };
-  return function(frame = 0) {
-    px.fill(0);
-    front.fill(0);
-    drawFrame(frame | 0);
+    }
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const i = y * size + x;
+        if (col[i]) continue;
+        if ((x > 0 && col[i - 1]) || (x < size - 1 && col[i + 1]) || (y > 0 && col[i - size]) || (y < size - 1 && col[i + size])) buf[i] = OUT;
+      }
+    }
+    for (const s of stamps) {
+      if (s[0] === 0) {
+        const rows = s[4], w = rows[0].length, h = rows.length;
+        for (let j = 0; j < h; j++) for (let k = 0; k < w; k++) {
+          const ch = rows[j][k];
+          if (ch === ".") continue;
+          const x = s[1] - (w >> 1) + k, y = s[2] - (h >> 1) + j, i = y * size + x;
+          if (col[i] && dep[i] <= s[3]) put(x, y, s[5][ch]);
+        }
+      } else {
+        const a = s[1], b = s[2], n = Math.max(Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1]), 1);
+        for (let k = 0; k <= n; k++) {
+          const x = Math.round(a[0] + (b[0] - a[0]) * k / n), y = Math.round(a[1] + (b[1] - a[1]) * k / n);
+          if (!col[y * size + x] || dep[y * size + x] <= a[2] + (b[2] - a[2]) * k / n + s[4]) put(x, y, s[3]);
+        }
+      }
+    }
+    for (const m of mist) {
+      for (const d of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const x = m[0] + d[0], y = m[1] + d[1];
+        if (!buf[y * size + x]) put(x, y, MISTL);
+      }
+    }
+    for (const m of mist) put(m[0], m[1], MIST);
+    for (const q of sparks) {
+      const r = q[2];
+      if (q[4]) { put(q[0], q[1], q[3]); continue; }
+      put(q[0], q[1], WHITE);
+      for (let k = 1; k <= r; k++) {
+        const c = k === r ? q[3] : WHITE;
+        put(q[0] - k, q[1], c); put(q[0] + k, q[1], c); put(q[0], q[1] - k, c); put(q[0], q[1] + k, c);
+      }
+    }
+    if (MIRROR) {
+      for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) px[y * size + x] = buf[y * size + size - 1 - x];
+    } else px.set(buf);
     ctx.putImageData(img, 0, 0);
-    return cv;
+  }
+
+
+  const TAU = Math.PI * 2;
+  // 八面体の結晶（面ごとに明暗がつく）
+  function gem(S, x, y, z, rx, ry, rz, mat, pat) {
+    const pl = [];
+    for (const i of [-1, 1]) for (const j of [-1, 1]) for (const k of [-1, 1]) {
+      const a = i / rx, b = j / ry, c = k / rz;
+      pl.push([a, b, c, 1 + a * x + b * y + c * z]);
+    }
+    S.pl(pl, [x, y, z], Math.max(rx, ry, rz), mat, pat);
+  }
+  function circle(n, r, fn) {
+    const p = [];
+    for (let i = 0; i < n; i++) p.push(fn(Math.cos(i / n * TAU) * r, Math.sin(i / n * TAU) * r));
+    return p;
+  }
+
+OY = 49; K = 0.81;
+const ice = ramp("#5cbcf0", 0.55), iceL = ramp("#b8ecff", 0.3), iceD = ramp("#2a70c8", 0.55), deep = ramp("#1c4a98", 0.5), snow = ramp("#f4fcff", 0.2);
+function top(x) { return 26 - (x / 27) * (x / 27) * 17; }
+function build(t, S) {
+  const p = t / 48 * TAU, sweep = (t % 48) * 1.7 - 40;
+  const pat = base => (x, y, z, i, nz) => {
+    const d = x - y * 0.6 - sweep;
+    if (Math.abs(d) < 1.6) return snow;
+    if (nz > 0.5) {
+      if (Math.abs(y) > 6.4) return snow;
+      if (((x * 2 + y * 3 + 400 | 0) % 13) < 2) return snow;
+      return iceL;
+    }
+    if (z > top(x) - 1.8) return iceL;
+    if (((x - z * 0.9 + 400) % 11) < 1.4) return iceL;
+    return base;
+  };
+  // アーチの本体
+  S.grp(() => {
+    for (let k = 0; k < 8; k++) {
+      const x0 = -28 + k * 7, x1 = x0 + 7.05;
+      const th = x => 4.6 + (x / 28) * (x / 28) * 3.4;
+      const base = k % 2 ? ice : iceD;
+      S.ypr(-7.5, 7.5, [[x0, top(x0) - th(x0)], [x1, top(x1) - th(x1)], [x1, top(x1)], [x0, top(x0)]], base, pat(base));
+    }
+  });
+  // つらら
+  for (const [x, len] of [[-16, 8], [-9, 5], [-2, 10], [6, 6], [13, 9], [19, 5]]) {
+    const z = top(x) - 4.6 - (x / 28) * (x / 28) * 3.4;
+    S.line_(() => S.cyl(x, 6, z - len, z + 0.5, 0.3, Math.min(2.4, (len + 0.5) * 0.9), iceL, (px0, py0, pz0) => Math.abs(px0 - x + 0.6) < 0.6 ? snow : iceL));
+  }
+  // 両端の結晶
+  for (const s of [-1, 1]) {
+    S.line_(() => gem(S, s * 28, -1, 14, 4.6, 4.6, 11, ice));
+    S.line_(() => gem(S, s * 31, 5, 9, 3, 3, 7, iceL));
+    S.line_(() => gem(S, s * 27, -8, 9, 3, 3, 6.5, iceD));
+  }
+  // 手すり代わりの小さな結晶
+  for (const x of [-14, 0, 14]) S.line_(() => gem(S, x, -6, top(x) + 4, 2, 2, 5, iceL));
+  // 流れる冷気
+  for (let k = 0; k < 10; k++) {
+    const q = ((t + k * 4.8) % 48) / 48, x = -26 + q * 52, y = ((k * 5) % 11) - 4;
+    const s = S.scr(x, y, top(x) + 2 + Math.sin(q * TAU * 2 + k) * 1.6);
+    S.puff(s[0], s[1], k % 3 === 0 ? 1 : 0);
+    S.dot(s[0] - 2, s[1] - 1, hx("#8fd4f8"));
+  }
+  S.tw(t, 3, [-28, 0, 27]);
+  S.tw(t, 19, [0, -6, top(0) + 11]);
+  S.tw(t, 35, [28, 0, 26]);
+}
+
+  const cache = [];
+  return function(frame = 0) {
+    const t = ((Math.floor(frame) % N) + N) % N;
+    if (cache[t]) { px.set(cache[t]); ctx.putImageData(img, 0, 0); }
+    else { render(t); cache[t] = px.slice(); }
+    return canvas;
   };
 })();
 return ice_crystal_bridge_iso;
 },
 function(){
 const quilted_puffer_mittens_iso = (() => {
-  // 中綿入りのぷっくり手袋 iso (2:1 isometric 3D projection, 80px)
-  const S = 80;
-  const W = 72;
-  const DEPTH = 7;
-  const SCALE = 0.8;
-  const PAL = {"K":"#24141b","r0":"#781422","r1":"#c92936","r2":"#f25852","r3":"#ff968a","w0":"#b8b0b8","w1":"#ebe4eb","w2":"#ffffff"};
-  const cv = document.createElement("canvas");
-  cv.width = cv.height = S;
-  const ctx = cv.getContext("2d");
-  const img = ctx.createImageData(S, S);
+  // 中綿入りのぷっくり手袋　12fps・48コマ（アイソメトリック立体）
+  // 2:1アイソメ投影。画面の1点ごとに視線(1,1,1)を飛ばし、立体との交点で上面・左面・右面の明暗を決める。
+  const size = 80, N = 48;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  const img = ctx.createImageData(size, size);
   const px = new Uint32Array(img.data.buffer);
-  const front = new Uint32Array(W * W);
-  const P = {};
-  for (const k in PAL) {
-    const n = parseInt(PAL[k].slice(1), 16);
-    P[k] = (0xff000000 | (n >> 16) | (n & 0xff00) | ((n & 255) << 16)) >>> 0;
+  const len = size * size;
+  const col = new Uint32Array(len), lin = new Uint32Array(len), buf = new Uint32Array(len);
+  const dep = new Float32Array(len), oid = new Int16Array(len), hard = new Uint8Array(len);
+  let OX = 40, OY = 52, MIRROR = false, K = 1; // K：画面への拡大率
+
+  function rgb(h) { const n = parseInt(h.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255]; }
+  function pack(c) { return (0xff000000 | (Math.round(c[2]) << 16) | (Math.round(c[1]) << 8) | Math.round(c[0])) >>> 0; }
+  function mix(a, b, k) { return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]; }
+  function hx(h) { return pack(rgb(h)); }
+  // 基準色から5段階（暗→明）の色の階段を作る。影は紫寄り・光は暖色寄りに振る
+  function ramp(h, dk) {
+    const b = rgb(h), d = dk === undefined ? 0.5 : dk, D = [52, 18, 58], L = [255, 248, 224];
+    return [mix(b, D, d), mix(b, D, d * 0.48), b, mix(b, L, 0.24), mix(b, L, 0.55)].map(pack);
   }
-  const B4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
-  function bayer(x, y) { return B4[((y & 3) << 2) | (x & 3)] / 16; }
-  function h2(x, y) {
-    let h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263);
-    h = Math.imul(h ^ (h >>> 13), 1274126177);
-    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+  function flat(h) { const c = hx(h); return [c, c, c, c, c]; }
+  const OUT = hx("#251728"), WHITE = hx("#ffffff"), MIST = hx("#f4f6ff"), MISTL = hx("#968db3");
+
+  function Rz(a) { const c = Math.cos(a), s = Math.sin(a); return [c, -s, 0, s, c, 0, 0, 0, 1]; }
+  function Rx(a) { const c = Math.cos(a), s = Math.sin(a); return [1, 0, 0, 0, c, -s, 0, s, c]; }
+  function Ry(a) { const c = Math.cos(a), s = Math.sin(a); return [c, 0, s, 0, 1, 0, -s, 0, c]; }
+  function mul(A, B) {
+    const o = [];
+    for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) o.push(A[r * 3] * B[c] + A[r * 3 + 1] * B[3 + c] + A[r * 3 + 2] * B[6 + c]);
+    return o;
   }
-  function col(c) { return typeof c === "number" ? c : P[c] || 0; }
-  function pt(x, y, c) {
-    const xi = Math.round(x), yi = Math.round(y);
-    if (xi < 1 || yi < 1 || xi >= W - 1 || yi >= W - 1) return;
-    const v = col(c); if (v) front[yi * W + xi] = v;
-  }
-  function get(x, y) {
-    const xi = Math.round(x), yi = Math.round(y);
-    if (xi < 0 || yi < 0 || xi >= W || yi >= W) return 0;
-    return front[yi * W + xi];
-  }
-  function rect(x, y, w, h, c) {
-    const x0 = Math.round(x), y0 = Math.round(y), x1 = x0 + Math.round(w), y1 = y0 + Math.round(h);
-    const v = col(c); if (!v) return;
-    for (let j = y0; j < y1; j++) if (j >= 1 && j < W - 1)
-      for (let i = x0; i < x1; i++) if (i >= 1 && i < W - 1) front[j * W + i] = v;
-  }
-  function disc(cx, cy, r, c) {
-    const rr = r * r;
-    for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++)
-      for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++) {
-        const dx = x - cx, dy = y - cy;
-        if (dx * dx + dy * dy <= rr) pt(x, y, typeof c === "function" ? c(x, y, dx, dy) : c);
-      }
-  }
-  function oval(cx, cy, rx, ry, c) {
-    if (rx <= 0 || ry <= 0) return;
-    for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++)
-      for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) {
-        const u = (x - cx) / rx, v = (y - cy) / ry;
-        if (u * u + v * v <= 1) pt(x, y, typeof c === "function" ? c(x, y, u, v) : c);
-      }
-  }
-  function rotOval(cx, cy, rx, ry, ang, c) {
-    const ca = Math.cos(-ang), sa = Math.sin(-ang), br = Math.max(rx, ry) + 1;
-    for (let y = Math.floor(cy - br); y <= Math.ceil(cy + br); y++)
-      for (let x = Math.floor(cx - br); x <= Math.ceil(cx + br); x++) {
-        const dx = x - cx, dy = y - cy;
-        const u = (dx * ca - dy * sa) / rx, v = (dx * sa + dy * ca) / ry;
-        if (u * u + v * v <= 1) pt(x, y, typeof c === "function" ? c(x, y, u, v) : c);
-      }
-  }
-  function line(x0, y0, x1, y1, c, th) {
-    const dx = x1 - x0, dy = y1 - y0, n = Math.max(1, Math.ceil(Math.hypot(dx, dy) * 2));
-    const r = th ? th * 0.5 : 0;
-    for (let i = 0; i <= n; i++) {
-      const t = i / n, x = x0 + dx * t, y = y0 + dy * t;
-      if (r > 0.6) disc(x, y, r, typeof c === "function" ? c(x, y, t) : c);
-      else pt(x, y, typeof c === "function" ? c(x, y, t) : c);
-    }
-  }
-  function cap(x0, y0, x1, y1, r0, r1, c) {
-    const dx = x1 - x0, dy = y1 - y0, l2 = dx * dx + dy * dy || 1, rm = Math.max(r0, r1) + 1;
-    for (let y = Math.floor(Math.min(y0, y1) - rm); y <= Math.ceil(Math.max(y0, y1) + rm); y++)
-      for (let x = Math.floor(Math.min(x0, x1) - rm); x <= Math.ceil(Math.max(x0, x1) + rm); x++) {
-        const t = clamp(((x - x0) * dx + (y - y0) * dy) / l2, 0, 1);
-        const cx = x0 + dx * t, cy = y0 + dy * t, r = r0 + (r1 - r0) * t, d = Math.hypot(x - cx, y - cy);
-        if (d <= r) pt(x, y, typeof c === "function" ? c(x, y, t, d / (r || 1), x - cx, y - cy) : c);
-      }
-  }
-  function poly(pts, c) {
-    let minX = W, minY = W, maxX = 0, maxY = 0;
+
+  let prims = [], sparks = [], stamps = [], mist = [], curM = null, curT = null;
+  let nid = 0, gid = 0, strong = false;
+  function bounds(pts) {
+    let a = 1e9, b = 1e9, c = 1e9, d = -1e9, e = -1e9, f = -1e9;
     for (const p of pts) {
-      if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
-      if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
+      if (p[0] < a) a = p[0]; if (p[0] > d) d = p[0];
+      if (p[1] < b) b = p[1]; if (p[1] > e) e = p[1];
+      if (p[2] < c) c = p[2]; if (p[2] > f) f = p[2];
     }
-    for (let y = Math.floor(minY); y <= Math.ceil(maxY); y++)
-      for (let x = Math.floor(minX); x <= Math.ceil(maxX); x++) {
-        let inside = false;
-        for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-          const xi = pts[i][0], yi = pts[i][1], xj = pts[j][0], yj = pts[j][1];
-          if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) inside = !inside;
+    return [[(a + d) / 2, (b + e) / 2, (c + f) / 2], Math.hypot(d - a, e - b, f - c) / 2, [(d - a) / 2, (e - b) / 2, (f - c) / 2]];
+  }
+  function world(x, y, z) {
+    if (!curM) return [x, y, z];
+    const m = curM, t = curT;
+    return [m[0] * x + m[1] * y + m[2] * z + t[0], m[3] * x + m[4] * y + m[5] * z + t[1], m[6] * x + m[7] * y + m[8] * z + t[2]];
+  }
+  function scr(x, y, z) {
+    const w = world(x, y, z);
+    return [Math.round(OX + K * (w[0] - w[1])), Math.round(OY + K * ((w[0] + w[1]) * 0.5 - w[2])), w[0] + w[1] + w[2]];
+  }
+  function add(k, o) {
+    const pl = o.pl ? Float64Array.from(o.pl) : null;
+    prims.push({ k, pl, q: o.q || null, e: o.e || null, c: o.c, r: o.r, h: o.h || null, mat: o.mat, pat: o.pat || null, M: curM, t: curT, id: gid || ++nid, s: strong, bc: world(o.c[0], o.c[1], o.c[2]), far: 0, dn: null });
+  }
+  function polyPlanes(pts, ax) { // 凸多角形(反時計回り)の各辺から平面を作る
+    const out = [], n = pts.length;
+    for (let i = 0; i < n; i++) {
+      const p = pts[i], q = pts[(i + 1) % n];
+      let ex = q[0] - p[0], ey = q[1] - p[1];
+      const l = Math.hypot(ex, ey); ex /= l; ey /= l;
+      const a = ey, b = -ex, d = a * p[0] + b * p[1];
+      out.push(ax === 0 ? [a, b, 0, d] : ax === 1 ? [a, 0, b, d] : [0, a, b, d]);
+    }
+    return out;
+  }
+  function prism(ax, u0, u1, pts, mat, pat) {
+    const cap = ax === 0 ? [[0, 0, 1, u1], [0, 0, -1, -u0]] : ax === 1 ? [[0, 1, 0, u1], [0, -1, 0, -u0]] : [[1, 0, 0, u1], [-1, 0, 0, -u0]];
+    const to3 = (p, u) => ax === 0 ? [p[0], p[1], u] : ax === 1 ? [p[0], u, p[1]] : [u, p[0], p[1]];
+    const [c, r, h] = bounds(pts.map(p => to3(p, u0)).concat(pts.map(p => to3(p, u1))));
+    add(0, { pl: polyPlanes(pts, ax).concat(cap).flat(), c, r, h, mat, pat });
+  }
+  const S = {
+    // world = M * local + t（pivotを中心に回す）
+    rot(M, pivot, move) {
+      const p = pivot, v = move || [0, 0, 0];
+      curM = M;
+      curT = [p[0] - (M[0] * p[0] + M[1] * p[1] + M[2] * p[2]) + v[0], p[1] - (M[3] * p[0] + M[4] * p[1] + M[5] * p[2]) + v[1], p[2] - (M[6] * p[0] + M[7] * p[1] + M[8] * p[2]) + v[2]];
+    },
+    end() { curM = null; curT = null; },
+    grp(fn, line) { const g = gid, s = strong; gid = g || ++nid; strong = line || s; fn(); gid = g; strong = s; },
+    line_(fn) { const s = strong; strong = true; fn(); strong = s; }, // 手前の部品に輪郭線を付ける
+    pl(planes, c, r, mat, pat) { add(0, { pl: planes.flat(), c, r, mat, pat }); },
+    box(cx, cy, cz, a, b, c, mat, pat) {
+      const pl = [1, 0, 0, cx + a, -1, 0, 0, -(cx - a), 0, 1, 0, cy + b, 0, -1, 0, -(cy - b), 0, 0, 1, cz + c, 0, 0, -1, -(cz - c)];
+      add(0, { pl, c: [cx, cy, cz], r: Math.hypot(a, b, c), h: [a, b, c], mat, pat });
+    },
+    vpr(z0, z1, pts, mat, pat) { prism(0, z0, z1, pts, mat, pat); },
+    ypr(y0, y1, pts, mat, pat) { prism(1, y0, y1, pts, mat, pat); }, // pts は xz
+    xpr(x0, x1, pts, mat, pat) { prism(2, x0, x1, pts, mat, pat); }, // pts は yz
+    oval(cx, cy, z0, z1, rx, ry, mat, pat) {
+      const pts = [];
+      for (let i = 0; i < 24; i++) { const a = i * Math.PI / 12; pts.push([cx + Math.cos(a) * rx, cy + Math.sin(a) * ry]); }
+      prism(0, z0, z1, pts, mat, pat);
+    },
+    cyl(cx, cy, z0, z1, r0, r1, mat, pat) {
+      add(1, { c: [cx, cy, (z0 + z1) / 2], q: [cx, cy, z0, z1, r0, (r1 - r0) / (z1 - z0)], r: Math.hypot(Math.max(r0, r1), (z1 - z0) / 2), h: [Math.max(r0, r1), Math.max(r0, r1), (z1 - z0) / 2], mat, pat });
+    },
+    // 器：外側の円すい台に、厚みwの壁と高さzfの中身（底）を持たせる
+    tube(cx, cy, z0, z1, r0, r1, w, zf, mat, pat) {
+      add(3, { c: [cx, cy, (z0 + z1) / 2], q: [cx, cy, z0, z1, r0, (r1 - r0) / (z1 - z0), w, zf], h: [Math.max(r0, r1), Math.max(r0, r1), (z1 - z0) / 2], r: Math.hypot(Math.max(r0, r1), (z1 - z0) / 2), mat, pat });
+    },
+    ell(cx, cy, cz, rx, ry, rz, mat, pat) { add(2, { c: [cx, cy, cz], e: [rx, ry, rz], h: [rx, ry, rz], r: Math.max(rx, ry, rz), mat, pat }); },
+    ball(p, r, mat, pat) { S.ell(p[0], p[1], p[2], r, r, r, mat, pat); },
+    chain(pts, r0, r1, mat, pat, step) { // 点列に沿って球を並べる（ひも・手足・しっぽ）
+      const seg = []; let tot = 0;
+      for (let i = 0; i < pts.length - 1; i++) { const l = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1], pts[i + 1][2] - pts[i][2]); seg.push(l); tot += l; }
+      const st = step || Math.max(0.8, Math.min(r0, r1) * 0.7), n = Math.max(1, Math.ceil(tot / st));
+      S.grp(() => {
+        for (let j = 0; j <= n; j++) {
+          let d = tot * j / n, i = 0;
+          while (i < seg.length - 1 && d > seg[i]) { d -= seg[i]; i++; }
+          const k = seg[i] ? Math.min(1, d / seg[i]) : 0, a = pts[i], b = pts[i + 1] || a, r = r0 + (r1 - r0) * j / n;
+          S.ell(a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, r, r, r, typeof mat === "function" ? mat(j / n, j) : mat, pat);
         }
-        if (inside) pt(x, y, typeof c === "function" ? c(x, y) : c);
+      });
+    },
+    // 表面に貼る小さなドット絵（目・口など）。手前の部品に隠れる
+    stamp(p, rows, pal, tol, dx, dy) { const s = scr(p[0], p[1], p[2]); stamps.push([0, s[0] + (dx || 0), s[1] + (dy || 0), s[2] + (tol === undefined ? 4 : tol), rows, pal]); },
+    line(p, q, c, tol) { stamps.push([1, scr(p[0], p[1], p[2]), scr(q[0], q[1], q[2]), c, tol === undefined ? 3 : tol]); },
+    path(pts, c, tol) { for (let i = 1; i < pts.length; i++) S.line(pts[i - 1], pts[i], c, tol); },
+    dot(x, y, c) { sparks.push([x, y, 0, c, 1]); },
+    spark(x, y, r, c) { sparks.push([x, y, r, c || hx("#ffe66d")]); },
+    glint(p, c, dx, dy) { const s = scr(p[0], p[1], p[2]); sparks.push([s[0] + (dx || 0), s[1] + (dy || 0), 0, c || WHITE, 1]); },
+    star(p, r, c) { const s = scr(p[0], p[1], p[2]); S.spark(s[0], s[1], r, c); },
+    tw(f, at, p, c) { const t = (f - at + 48) % 48; if (t < 8) S.star(p, [0, 1, 2, 3, 3, 2, 1, 0][t], c); },
+    steam(p, h, f, seed) {
+      const s = scr(p[0], p[1], p[2]);
+      for (let k = 0; k < h; k++) {
+        if ((k - Math.floor(f / 2) + seed * 5 + 48) % 12 >= 8) continue;
+        const x = Math.round(s[0] + Math.sin(k * 0.5 - f * Math.PI / 12 + seed) * 1.7);
+        mist.push([x, s[1] - k]);
+        if (k < h - 4) mist.push([x + 1, s[1] - k]);
       }
-  }
-  function rbox(cx, cy, hw, hh, r, c) {
-    for (let y = Math.floor(cy - hh); y <= Math.ceil(cy + hh); y++)
-      for (let x = Math.floor(cx - hw); x <= Math.ceil(cx + hw); x++) {
-        const qx = Math.max(Math.abs(x - cx) - (hw - r), 0);
-        const qy = Math.max(Math.abs(y - cy) - (hh - r), 0);
-        if (qx * qx + qy * qy <= r * r) pt(x, y, typeof c === "function" ? c(x, y, (x - cx) / hw, (y - cy) / hh) : c);
+    },
+    puff(x, y, r) { for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) if (Math.abs(i) + Math.abs(j) <= r) mist.push([x + i, y + j]); },
+    scr
+  };
+
+  // 光は左上手前から。上面＝明、左面＝中、右面＝暗
+  let LX = -0.25, LY = 0.5, LZ = 0.8, LL = 1;
+  function shade(l) { return l > 0.93 ? 4 : l > 0.66 ? 3 : l > 0.18 ? 2 : l > -0.42 ? 1 : 0; }
+
+  let hs = 0, hnx = 0, hny = 0, hnz = 0, hlx = 0, hly = 0, hlz = 0, hin = false;
+  function hit(p, X0, Y0) {
+    let ox = X0, oy = Y0, oz = 0, dx = 1, dy = 1, dz = 1;
+    const M = p.M;
+    hin = false;
+    if (M) {
+      const t = p.t, ax = X0 - t[0], ay = Y0 - t[1], az = -t[2];
+      ox = M[0] * ax + M[3] * ay + M[6] * az; oy = M[1] * ax + M[4] * ay + M[7] * az; oz = M[2] * ax + M[5] * ay + M[8] * az;
+      dx = M[0] + M[3] + M[6]; dy = M[1] + M[4] + M[7]; dz = M[2] + M[5] + M[8];
+    }
+    let s;
+    if (p.k === 0) {
+      let lo = -1e9, hi = 1e9, bi = -1;
+      const P = p.pl;
+      let dn = p.dn;
+      if (!dn) { dn = p.dn = new Float64Array(P.length >> 2); for (let i = 0; i < P.length; i += 4) dn[i >> 2] = P[i] * dx + P[i + 1] * dy + P[i + 2] * dz; }
+      for (let i = 0; i < P.length; i += 4) {
+        const den = dn[i >> 2], num = P[i + 3] - (P[i] * ox + P[i + 1] * oy + P[i + 2] * oz);
+        if (den > 1e-9) { const v = num / den; if (v < hi) { hi = v; bi = i; } }
+        else if (den < -1e-9) { const v = num / den; if (v > lo) lo = v; }
+        else if (num < 0) return false;
+        if (hi < lo) return false;
       }
-  }
-  function star(cx, cy, r, c, cCore) {
-    const ri = Math.round(cx), rj = Math.round(cy), rr = Math.round(r);
-    for (let i = -rr; i <= rr; i++) { pt(ri + i, rj, c); pt(ri, rj + i, c); }
-    if (cCore) pt(ri, rj, cCore);
-  }
-  function ramp(arr, v, x, y, amt) {
-    const d = amt ? (bayer(x, y) - 0.5) * amt : 0;
-    return arr[clamp(Math.floor(v * (arr.length - 1) + 0.5 + d), 0, arr.length - 1)];
-  }
-  function tint(abgr, multR, multG, multB, add) {
-    const r = clamp(Math.round((abgr & 255) * multR + add), 18, 255);
-    const g = clamp(Math.round(((abgr >> 8) & 255) * multG + add * 0.92), 14, 255);
-    const b = clamp(Math.round(((abgr >> 16) & 255) * multB + add * 0.72), 26, 255);
-    return (0xff000000 | r | (g << 8) | (b << 16)) >>> 0;
-  }
-  const INK = 0xff261b29; // #291b26 crisp dark iso plum outline
-  function outline() {
-    // True 2:1 isometric projection:
-    // Project front-left wall plane with slope dy = +0.40 * dx, and extrude receding 3D volume
-    // along the true 2:1 isometric depth axis (+1, -0.5) with sunlit Top, mid Left, cool-dark Right faces!
-    const tmp = new Uint32Array(S * S);
-    const kind = new Uint8Array(S * S); // 1=front-left, 2=side-right(dark), 3=top(bright), 4=edge-seam
-    const sxScale = SCALE;
-    const syScale = SCALE;
-    const shearY = 0.42; // classic ~2:1 iso left face angle
-    const offX = S * 0.5 - (W * 0.5) * sxScale - DEPTH * 0.45;
-    const offY = S * 0.5 - (W * 0.5) * syScale + DEPTH * 0.25;
-    // Step 1: Extrude back-to-front along (+dx, -dx/2)
-    for (let k = DEPTH; k >= 1; k--) {
-      const ex = k;
-      const ey = -Math.round(k * 0.5);
-      const isBackRim = k === DEPTH;
-      for (let y = 1; y < W - 1; y++) {
-        const row = y * W;
-        for (let x = 1; x < W - 1; x++) {
-          const v = front[row + x];
-          if (!v) continue;
-          const ox = Math.round(offX + x * sxScale + ex);
-          const oy = Math.round(offY + y * syScale + (x - W * 0.5) * shearY * sxScale + ey);
-          if (ox < 2 || oy < 2 || ox >= S - 2 || oy >= S - 2) continue;
-          const idx = oy * S + ox;
-          // Distinguish upward-facing TOP surface vs receding RIGHT-side shadow wall!
-          const exposedTop = !front[(y - 1) * W + x];
-          const exposedRight = !front[row + x + 1];
-          if (exposedTop) {
-            tmp[idx] = tint(v, 1.12, 1.10, 1.02, 26 + (isBackRim ? -10 : 0));
-            kind[idx] = 3;
-          } else if (exposedRight) {
-            tmp[idx] = tint(v, 0.56, 0.52, 0.68, -4);
-            kind[idx] = 2;
-          } else if (isBackRim) {
-            tmp[idx] = tint(v, 0.64, 0.60, 0.74, -2);
-            kind[idx] = 2;
+      if (bi < 0) return false;
+      s = hi; const l = Math.sqrt(P[bi] * P[bi] + P[bi + 1] * P[bi + 1] + P[bi + 2] * P[bi + 2]); hnx = P[bi] / l; hny = P[bi + 1] / l; hnz = P[bi + 2] / l;
+    } else if (p.k === 1 || p.k === 3) {
+      const q = p.q, ux = ox - q[0], uy = oy - q[1], kk = q[5], w0 = q[4] + kk * (oz - q[2]);
+      const A = dx * dx + dy * dy - kk * kk * dz * dz, B = ux * dx + uy * dy - kk * dz * w0, C = ux * ux + uy * uy - w0 * w0;
+      const D = B * B - A * C;
+      if (D < 0 || A < 1e-9) return false;
+      const sq = Math.sqrt(D), sa = (-B - sq) / A, sb = (-B + sq) / A;
+      let za = (q[2] - oz) / dz, zb = (q[3] - oz) / dz;
+      if (za > zb) { const w = za; za = zb; zb = w; }
+      const lo = sa > za ? sa : za;
+      if (sb >= zb) {
+        if (zb < lo) return false;
+        s = zb; hnx = 0; hny = 0; hnz = dz > 0 ? 1 : -1;
+        if (p.k === 3) {
+          const x = ux + s * dx, y = uy + s * dy, ri = q[4] + kk * (q[3] - q[2]) - q[6];
+          if (x * x + y * y < ri * ri) { // 器の内側
+            hin = true;
+            const v0 = w0 - q[6], Bi = ux * dx + uy * dy - kk * dz * v0, Ci = ux * ux + uy * uy - v0 * v0;
+            const Di = Bi * Bi - A * Ci, wall = Di > 0 ? (-Bi - Math.sqrt(Di)) / A : -1e9, sf = (q[7] - oz) / dz;
+            if (sf >= wall) { s = sf; hnx = 0; hny = 0; hnz = 1; }
+            else {
+              s = wall;
+              const wx = ux + s * dx, wy = uy + s * dy, l = Math.hypot(wx, wy) || 1;
+              hnx = -wx / l; hny = -wy / l; hnz = 0.15;
+            }
           }
         }
+      } else {
+        if (sb < lo) return false;
+        s = sb;
+        const x = ux + s * dx, y = uy + s * dy, r = q[4] + kk * (oz + s * dz - q[2]);
+        const l = Math.sqrt(x * x + y * y + kk * kk * r * r) || 1;
+        hnx = x / l; hny = y / l; hnz = -kk * r / l;
       }
+    } else {
+      const c = p.c, e = p.e, rx = e[0], ry = e[1], rz = e[2];
+      const x = (ox - c[0]) / rx, y = (oy - c[1]) / ry, z = (oz - c[2]) / rz, ex = dx / rx, ey = dy / ry, ez = dz / rz;
+      const A = ex * ex + ey * ey + ez * ez, B = x * ex + y * ey + z * ez, C = x * x + y * y + z * z - 1, D = B * B - A * C;
+      if (D < 0) return false;
+      s = (-B + Math.sqrt(D)) / A;
+      const nx = (x + s * ex) / rx, ny = (y + s * ey) / ry, nz = (z + s * ez) / rz, l = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+      hnx = nx / l; hny = ny / l; hnz = nz / l;
     }
-    // Step 2: Paint crisp front-left isometric wall plane!
-    for (let y = 1; y < W - 1; y++) {
-      const row = y * W;
-      for (let x = 1; x < W - 1; x++) {
-        const v = front[row + x];
-        if (!v) continue;
-        const ox = Math.round(offX + x * sxScale);
-        const oy = Math.round(offY + y * syScale + (x - W * 0.5) * shearY * sxScale);
-        if (ox < 2 || oy < 2 || ox >= S - 2 || oy >= S - 2) continue;
-        const idx = oy * S + ox;
-        // Subtle crisp corner bevel line separating front-left face from sunlit top & shaded right
-        const topEdge = !front[(y - 1) * W + x];
-        const rightEdge = !front[row + x + 1];
-        if (topEdge) {
-          tmp[idx] = tint(v, 1.08, 1.06, 1.02, 16);
-          kind[idx] = 1;
-        } else if (rightEdge) {
-          tmp[idx] = tint(v, 0.78, 0.74, 0.86, 0);
-          kind[idx] = 4;
-        } else {
-          tmp[idx] = v;
-          kind[idx] = 1;
-        }
-      }
-    }
-    // Step 3: Fill tiny 1px rounding gaps caused by shear resampling without blurring
-    const fill = tmp.slice();
-    for (let y = 2; y < S - 2; y++) {
-      const row = y * S;
-      for (let x = 2; x < S - 2; x++) {
-        const i = row + x;
-        if (fill[i]) continue;
-        const l = fill[i - 1], r = fill[i + 1], u = fill[i - S], d = fill[i + S];
-        if ((l && r) || (u && d)) {
-          tmp[i] = l || u || r || d;
-        }
-      }
-    }
-    // Step 4: Copy pixels + crisp 1px dark plum outer silhouette outline
-    for (let y = 1; y < S - 1; y++) {
-      const row = y * S;
-      for (let x = 1; x < S - 1; x++) {
-        const i = row + x;
-        if (tmp[i]) px[i] = tmp[i];
-        else if (tmp[i - 1] || tmp[i + 1] || tmp[i - S] || tmp[i + S]) px[i] = INK;
-      }
-    }
+    hs = s; hlx = ox + s * dx; hly = oy + s * dy; hlz = oz + s * dz;
+    return true;
   }
-  const drawFrame = function(frame) {
-      const t = (frame % 48) / 48;
-      const sw = Math.sin(t * Math.PI * 2) * 0.08;
-      // Pair of plump quilted crimson puffer mittens linked by a little white cord!
-      line(19, 11, 53, 11, 'w2', 1.8);
-      const mitten = (mx, my, side, rot) => {
-        rotOval(mx, my + 19, 10.2, 5.2, rot, (x, y, u, v) => {
-          const fuzz = (((x + y) & 1) ? 0.1 : -0.1);
-          return ramp(['w0', 'w1', 'w2'], clamp(0.75 - v * 0.4 + fuzz, 0, 1), x, y, 0.08);
-        });
-        rotOval(mx, my, 12.2, 17.0, rot, (x, y, u, v) => {
-          const quilt = Math.abs(Math.sin(v * Math.PI * 2.2)) < 0.14 || Math.abs(u) < 0.07;
-          if (quilt) return 'r0';
-          return ramp(['r0', 'r1', 'r2', 'r3'], clamp(0.68 - u * 0.25 - v * 0.35, 0, 1), x, y, 0.1);
-        });
-        rotOval(mx + side * 11.0, my + 4.0, 5.6, 8.2, rot + side * 0.55, (x, y, u, v) => v < -0.2 ? 'r3' : 'r1');
-      };
-      mitten(21, 36, 1, -0.18 + sw);
-      mitten(51, 38, -1, 0.18 - sw);
-      outline('K');
-    };
-  return function(frame = 0) {
-    px.fill(0);
-    front.fill(0);
-    drawFrame(frame | 0);
+
+  function put(x, y, c) { if (x >= 1 && y >= 1 && x < size - 1 && y < size - 1) buf[y * size + x] = c; }
+  function render(t) {
+    prims = []; sparks = []; stamps = []; mist = []; curM = null; curT = null; nid = 0; gid = 0; strong = false;
+    build(t, S);
+    const lx = MIRROR ? LY : LX, ly = MIRROR ? LX : LY;
+    LL = Math.hypot(LX, LY, LZ);
+    col.fill(0); dep.fill(-1e9); oid.fill(0); hard.fill(0); buf.fill(0);
+    for (const p of prims) p.far = p.bc[0] + p.bc[1] + p.bc[2] + p.r * 1.75;
+    prims.sort((a, b) => b.far - a.far);
+    for (const p of prims) {
+      const bx = OX + K * (p.bc[0] - p.bc[1]), by = OY + K * ((p.bc[0] + p.bc[1]) * 0.5 - p.bc[2]);
+      let rx = K * p.r * 1.4143 + 1, ry = K * p.r * 1.2248 + 1;
+      if (p.h) {
+        let a = p.h[0], b = p.h[1], c = p.h[2];
+        const m = p.M;
+        if (m) {
+          const u = a, v = b, w = c;
+          a = Math.abs(m[0]) * u + Math.abs(m[1]) * v + Math.abs(m[2]) * w;
+          b = Math.abs(m[3]) * u + Math.abs(m[4]) * v + Math.abs(m[5]) * w;
+          c = Math.abs(m[6]) * u + Math.abs(m[7]) * v + Math.abs(m[8]) * w;
+        }
+        rx = Math.min(rx, K * (a + b) + 1); ry = Math.min(ry, K * ((a + b) * 0.5 + c) + 1);
+      }
+      const xa = Math.max(2, Math.floor(bx - rx)), xb = Math.min(size - 3, Math.ceil(bx + rx));
+      const ya = Math.max(2, Math.floor(by - ry)), yb = Math.min(size - 3, Math.ceil(by + ry));
+      const M = p.M, far = p.bc[0] + p.bc[1] + p.bc[2] + p.r * 1.75; // これより手前が描かれた点は計算を省く
+      for (let y = ya; y <= yb; y++) {
+        for (let x = xa; x <= xb; x++) {
+          const sx = (x + 0.5 - OX) / K, sy = (y + 0.5 - OY) / K;
+          const X0 = sy + sx * 0.5, Y0 = sy - sx * 0.5;
+          if (dep[y * size + x] >= far || !hit(p, X0, Y0)) continue;
+          const i = y * size + x, dv = X0 + Y0 + 3 * hs;
+          if (dv <= dep[i]) continue;
+          let nx = hnx, ny = hny, nz = hnz;
+          if (M) { nx = M[0] * hnx + M[1] * hny + M[2] * hnz; ny = M[3] * hnx + M[4] * hny + M[5] * hnz; nz = M[6] * hnx + M[7] * hny + M[8] * hnz; }
+          let r = p.mat;
+          if (p.pat) { r = p.pat(hlx, hly, hlz, hin, hnz); if (!r) continue; }
+          dep[i] = dv; oid[i] = p.id; hard[i] = p.s ? 1 : 0;
+          col[i] = r[shade((nx * lx + ny * ly + nz * LZ) / LL)];
+          lin[i] = r[0];
+        }
+      }
+    }
+    // 立体どうしの境目に濃い線を入れる
+    const near = [-1, 1, -size, size];
+    for (let y = 1; y < size - 1; y++) {
+      for (let x = 1; x < size - 1; x++) {
+        const i = y * size + x;
+        if (!col[i]) continue;
+        let c = col[i];
+        for (let k = 0; k < 4; k++) {
+          const j = i + near[k];
+          if (col[j] && oid[j] !== oid[i] && dep[j] > dep[i] + (hard[j] ? 0.6 : 7)) { c = lin[j]; break; }
+        }
+        buf[i] = c;
+      }
+    }
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const i = y * size + x;
+        if (col[i]) continue;
+        if ((x > 0 && col[i - 1]) || (x < size - 1 && col[i + 1]) || (y > 0 && col[i - size]) || (y < size - 1 && col[i + size])) buf[i] = OUT;
+      }
+    }
+    for (const s of stamps) {
+      if (s[0] === 0) {
+        const rows = s[4], w = rows[0].length, h = rows.length;
+        for (let j = 0; j < h; j++) for (let k = 0; k < w; k++) {
+          const ch = rows[j][k];
+          if (ch === ".") continue;
+          const x = s[1] - (w >> 1) + k, y = s[2] - (h >> 1) + j, i = y * size + x;
+          if (col[i] && dep[i] <= s[3]) put(x, y, s[5][ch]);
+        }
+      } else {
+        const a = s[1], b = s[2], n = Math.max(Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1]), 1);
+        for (let k = 0; k <= n; k++) {
+          const x = Math.round(a[0] + (b[0] - a[0]) * k / n), y = Math.round(a[1] + (b[1] - a[1]) * k / n);
+          if (!col[y * size + x] || dep[y * size + x] <= a[2] + (b[2] - a[2]) * k / n + s[4]) put(x, y, s[3]);
+        }
+      }
+    }
+    for (const m of mist) {
+      for (const d of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const x = m[0] + d[0], y = m[1] + d[1];
+        if (!buf[y * size + x]) put(x, y, MISTL);
+      }
+    }
+    for (const m of mist) put(m[0], m[1], MIST);
+    for (const q of sparks) {
+      const r = q[2];
+      if (q[4]) { put(q[0], q[1], q[3]); continue; }
+      put(q[0], q[1], WHITE);
+      for (let k = 1; k <= r; k++) {
+        const c = k === r ? q[3] : WHITE;
+        put(q[0] - k, q[1], c); put(q[0] + k, q[1], c); put(q[0], q[1] - k, c); put(q[0], q[1] + k, c);
+      }
+    }
+    if (MIRROR) {
+      for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) px[y * size + x] = buf[y * size + size - 1 - x];
+    } else px.set(buf);
     ctx.putImageData(img, 0, 0);
-    return cv;
+  }
+
+
+  const TAU = Math.PI * 2;
+  // 八面体の結晶（面ごとに明暗がつく）
+  function gem(S, x, y, z, rx, ry, rz, mat, pat) {
+    const pl = [];
+    for (const i of [-1, 1]) for (const j of [-1, 1]) for (const k of [-1, 1]) {
+      const a = i / rx, b = j / ry, c = k / rz;
+      pl.push([a, b, c, 1 + a * x + b * y + c * z]);
+    }
+    S.pl(pl, [x, y, z], Math.max(rx, ry, rz), mat, pat);
+  }
+  function circle(n, r, fn) {
+    const p = [];
+    for (let i = 0; i < n; i++) p.push(fn(Math.cos(i / n * TAU) * r, Math.sin(i / n * TAU) * r));
+    return p;
+  }
+
+OY = 57; K = 0.81;
+const red = ramp("#e23440", 0.5), redD = ramp("#a81c34", 0.5), fur = ramp("#fbf6ee", 0.3), furD = ramp("#e4dce8", 0.3), cord = ramp("#f2c24a", 0.45), shadow = ramp("#8a86a8", 0.3);
+function mitten(S, ox, oy, side, sway, hop) {
+  const u = v => [ox + v * 0.7071, oy - v * 0.7071];
+  S.cyl(ox, oy, 0, 0.6, 9, 9, shadow);
+  S.rot(mul(Rz(-TAU / 8), Ry(sway)), [0, 0, 6], [ox, oy, hop]);
+  const quilt = (x, y, z) => {
+    const a = ((x + z * 0.9 + 200) % 6.4), b = ((x - z * 0.9 + 200) % 6.4);
+    return (a < 0.85 || b < 0.85) ? redD : red;
+  };
+  // 親指
+  S.line_(() => S.chain([[-side * 7, 1, 16], [-side * 11, 2, 20], [-side * 12.5, 2, 25]], 4.6, 3.8, red, quilt, 1));
+  // 本体
+  S.line_(() => S.ell(0, 0, 24, 11, 8, 15, red, quilt));
+  // ふわふわの袖口
+  S.line_(() => S.grp(() => {
+    S.cyl(0, 0, 4, 12, 8.6, 8.6, fur);
+    for (const z of [5, 11]) for (let k = 0; k < 14; k++) {
+      const a = k / 14 * TAU + (z > 8 ? 0.22 : 0);
+      S.ball([Math.cos(a) * 8.4, Math.sin(a) * 6.8, z], 2.7, (k % 3 === 0) ? furD : fur);
+    }
+  }));
+  S.end();
+}
+function build(t, S) {
+  const p = t / 48 * TAU, s = Math.sin(p * 2) * 0.16;
+  const h1 = Math.max(0, Math.sin(p * 2)) * 2.4, h2 = Math.max(0, -Math.sin(p * 2)) * 2.4;
+  // つなぎひも
+  S.chain([[-12, 12, 8], [-9, 5, 2], [0, -1, 1.4], [5, -9, 2], [12, -12, 8]], 1.2, 1.2, cord, null, 0.9);
+  mitten(S, -12, 12, -1, s, h1);
+  mitten(S, 12, -12, 1, s, h2);
+  S.tw(t, 6, [-5, 5, 46]);
+  S.tw(t, 30, [6, -6, 46]);
+}
+
+  const cache = [];
+  return function(frame = 0) {
+    const t = ((Math.floor(frame) % N) + N) % N;
+    if (cache[t]) { px.set(cache[t]); ctx.putImageData(img, 0, 0); }
+    else { render(t); cache[t] = px.slice(); }
+    return canvas;
   };
 })();
 return quilted_puffer_mittens_iso;
 },
 function(){
 const iced_yuzu_honey_tea_iso = (() => {
-  // 輪切りゆずの蜂蜜アイス茶 iso (2:1 isometric 3D projection, 80px)
-  const S = 80;
-  const W = 72;
-  const DEPTH = 10;
-  const SCALE = 0.92;
-  const PAL = {"K":"#241a18","g0":"#5e738c","g1":"#9bb6cf","g2":"#d8ebf7","g3":"#ffffff","t0":"#9e5c14","t1":"#e0a21c","t2":"#ffdc42","t3":"#fff6a6","y0":"#b87612","y1":"#f7d828","y2":"#fffce0"};
-  const cv = document.createElement("canvas");
-  cv.width = cv.height = S;
-  const ctx = cv.getContext("2d");
-  const img = ctx.createImageData(S, S);
+  // 輪切りゆずの蜂蜜アイス茶　12fps・48コマ（アイソメトリック立体）
+  // 2:1アイソメ投影。画面の1点ごとに視線(1,1,1)を飛ばし、立体との交点で上面・左面・右面の明暗を決める。
+  const size = 80, N = 48;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  const img = ctx.createImageData(size, size);
   const px = new Uint32Array(img.data.buffer);
-  const front = new Uint32Array(W * W);
-  const P = {};
-  for (const k in PAL) {
-    const n = parseInt(PAL[k].slice(1), 16);
-    P[k] = (0xff000000 | (n >> 16) | (n & 0xff00) | ((n & 255) << 16)) >>> 0;
+  const len = size * size;
+  const col = new Uint32Array(len), lin = new Uint32Array(len), buf = new Uint32Array(len);
+  const dep = new Float32Array(len), oid = new Int16Array(len), hard = new Uint8Array(len);
+  let OX = 40, OY = 52, MIRROR = false, K = 1; // K：画面への拡大率
+
+  function rgb(h) { const n = parseInt(h.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255]; }
+  function pack(c) { return (0xff000000 | (Math.round(c[2]) << 16) | (Math.round(c[1]) << 8) | Math.round(c[0])) >>> 0; }
+  function mix(a, b, k) { return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]; }
+  function hx(h) { return pack(rgb(h)); }
+  // 基準色から5段階（暗→明）の色の階段を作る。影は紫寄り・光は暖色寄りに振る
+  function ramp(h, dk) {
+    const b = rgb(h), d = dk === undefined ? 0.5 : dk, D = [52, 18, 58], L = [255, 248, 224];
+    return [mix(b, D, d), mix(b, D, d * 0.48), b, mix(b, L, 0.24), mix(b, L, 0.55)].map(pack);
   }
-  const B4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
-  function bayer(x, y) { return B4[((y & 3) << 2) | (x & 3)] / 16; }
-  function h2(x, y) {
-    let h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263);
-    h = Math.imul(h ^ (h >>> 13), 1274126177);
-    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+  function flat(h) { const c = hx(h); return [c, c, c, c, c]; }
+  const OUT = hx("#251728"), WHITE = hx("#ffffff"), MIST = hx("#f4f6ff"), MISTL = hx("#968db3");
+
+  function Rz(a) { const c = Math.cos(a), s = Math.sin(a); return [c, -s, 0, s, c, 0, 0, 0, 1]; }
+  function Rx(a) { const c = Math.cos(a), s = Math.sin(a); return [1, 0, 0, 0, c, -s, 0, s, c]; }
+  function Ry(a) { const c = Math.cos(a), s = Math.sin(a); return [c, 0, s, 0, 1, 0, -s, 0, c]; }
+  function mul(A, B) {
+    const o = [];
+    for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) o.push(A[r * 3] * B[c] + A[r * 3 + 1] * B[3 + c] + A[r * 3 + 2] * B[6 + c]);
+    return o;
   }
-  function col(c) { return typeof c === "number" ? c : P[c] || 0; }
-  function pt(x, y, c) {
-    const xi = Math.round(x), yi = Math.round(y);
-    if (xi < 1 || yi < 1 || xi >= W - 1 || yi >= W - 1) return;
-    const v = col(c); if (v) front[yi * W + xi] = v;
-  }
-  function get(x, y) {
-    const xi = Math.round(x), yi = Math.round(y);
-    if (xi < 0 || yi < 0 || xi >= W || yi >= W) return 0;
-    return front[yi * W + xi];
-  }
-  function rect(x, y, w, h, c) {
-    const x0 = Math.round(x), y0 = Math.round(y), x1 = x0 + Math.round(w), y1 = y0 + Math.round(h);
-    const v = col(c); if (!v) return;
-    for (let j = y0; j < y1; j++) if (j >= 1 && j < W - 1)
-      for (let i = x0; i < x1; i++) if (i >= 1 && i < W - 1) front[j * W + i] = v;
-  }
-  function disc(cx, cy, r, c) {
-    const rr = r * r;
-    for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++)
-      for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++) {
-        const dx = x - cx, dy = y - cy;
-        if (dx * dx + dy * dy <= rr) pt(x, y, typeof c === "function" ? c(x, y, dx, dy) : c);
-      }
-  }
-  function oval(cx, cy, rx, ry, c) {
-    if (rx <= 0 || ry <= 0) return;
-    for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++)
-      for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) {
-        const u = (x - cx) / rx, v = (y - cy) / ry;
-        if (u * u + v * v <= 1) pt(x, y, typeof c === "function" ? c(x, y, u, v) : c);
-      }
-  }
-  function rotOval(cx, cy, rx, ry, ang, c) {
-    const ca = Math.cos(-ang), sa = Math.sin(-ang), br = Math.max(rx, ry) + 1;
-    for (let y = Math.floor(cy - br); y <= Math.ceil(cy + br); y++)
-      for (let x = Math.floor(cx - br); x <= Math.ceil(cx + br); x++) {
-        const dx = x - cx, dy = y - cy;
-        const u = (dx * ca - dy * sa) / rx, v = (dx * sa + dy * ca) / ry;
-        if (u * u + v * v <= 1) pt(x, y, typeof c === "function" ? c(x, y, u, v) : c);
-      }
-  }
-  function line(x0, y0, x1, y1, c, th) {
-    const dx = x1 - x0, dy = y1 - y0, n = Math.max(1, Math.ceil(Math.hypot(dx, dy) * 2));
-    const r = th ? th * 0.5 : 0;
-    for (let i = 0; i <= n; i++) {
-      const t = i / n, x = x0 + dx * t, y = y0 + dy * t;
-      if (r > 0.6) disc(x, y, r, typeof c === "function" ? c(x, y, t) : c);
-      else pt(x, y, typeof c === "function" ? c(x, y, t) : c);
-    }
-  }
-  function cap(x0, y0, x1, y1, r0, r1, c) {
-    const dx = x1 - x0, dy = y1 - y0, l2 = dx * dx + dy * dy || 1, rm = Math.max(r0, r1) + 1;
-    for (let y = Math.floor(Math.min(y0, y1) - rm); y <= Math.ceil(Math.max(y0, y1) + rm); y++)
-      for (let x = Math.floor(Math.min(x0, x1) - rm); x <= Math.ceil(Math.max(x0, x1) + rm); x++) {
-        const t = clamp(((x - x0) * dx + (y - y0) * dy) / l2, 0, 1);
-        const cx = x0 + dx * t, cy = y0 + dy * t, r = r0 + (r1 - r0) * t, d = Math.hypot(x - cx, y - cy);
-        if (d <= r) pt(x, y, typeof c === "function" ? c(x, y, t, d / (r || 1), x - cx, y - cy) : c);
-      }
-  }
-  function poly(pts, c) {
-    let minX = W, minY = W, maxX = 0, maxY = 0;
+
+  let prims = [], sparks = [], stamps = [], mist = [], curM = null, curT = null;
+  let nid = 0, gid = 0, strong = false;
+  function bounds(pts) {
+    let a = 1e9, b = 1e9, c = 1e9, d = -1e9, e = -1e9, f = -1e9;
     for (const p of pts) {
-      if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
-      if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
+      if (p[0] < a) a = p[0]; if (p[0] > d) d = p[0];
+      if (p[1] < b) b = p[1]; if (p[1] > e) e = p[1];
+      if (p[2] < c) c = p[2]; if (p[2] > f) f = p[2];
     }
-    for (let y = Math.floor(minY); y <= Math.ceil(maxY); y++)
-      for (let x = Math.floor(minX); x <= Math.ceil(maxX); x++) {
-        let inside = false;
-        for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-          const xi = pts[i][0], yi = pts[i][1], xj = pts[j][0], yj = pts[j][1];
-          if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) inside = !inside;
+    return [[(a + d) / 2, (b + e) / 2, (c + f) / 2], Math.hypot(d - a, e - b, f - c) / 2, [(d - a) / 2, (e - b) / 2, (f - c) / 2]];
+  }
+  function world(x, y, z) {
+    if (!curM) return [x, y, z];
+    const m = curM, t = curT;
+    return [m[0] * x + m[1] * y + m[2] * z + t[0], m[3] * x + m[4] * y + m[5] * z + t[1], m[6] * x + m[7] * y + m[8] * z + t[2]];
+  }
+  function scr(x, y, z) {
+    const w = world(x, y, z);
+    return [Math.round(OX + K * (w[0] - w[1])), Math.round(OY + K * ((w[0] + w[1]) * 0.5 - w[2])), w[0] + w[1] + w[2]];
+  }
+  function add(k, o) {
+    const pl = o.pl ? Float64Array.from(o.pl) : null;
+    prims.push({ k, pl, q: o.q || null, e: o.e || null, c: o.c, r: o.r, h: o.h || null, mat: o.mat, pat: o.pat || null, M: curM, t: curT, id: gid || ++nid, s: strong, bc: world(o.c[0], o.c[1], o.c[2]), far: 0, dn: null });
+  }
+  function polyPlanes(pts, ax) { // 凸多角形(反時計回り)の各辺から平面を作る
+    const out = [], n = pts.length;
+    for (let i = 0; i < n; i++) {
+      const p = pts[i], q = pts[(i + 1) % n];
+      let ex = q[0] - p[0], ey = q[1] - p[1];
+      const l = Math.hypot(ex, ey); ex /= l; ey /= l;
+      const a = ey, b = -ex, d = a * p[0] + b * p[1];
+      out.push(ax === 0 ? [a, b, 0, d] : ax === 1 ? [a, 0, b, d] : [0, a, b, d]);
+    }
+    return out;
+  }
+  function prism(ax, u0, u1, pts, mat, pat) {
+    const cap = ax === 0 ? [[0, 0, 1, u1], [0, 0, -1, -u0]] : ax === 1 ? [[0, 1, 0, u1], [0, -1, 0, -u0]] : [[1, 0, 0, u1], [-1, 0, 0, -u0]];
+    const to3 = (p, u) => ax === 0 ? [p[0], p[1], u] : ax === 1 ? [p[0], u, p[1]] : [u, p[0], p[1]];
+    const [c, r, h] = bounds(pts.map(p => to3(p, u0)).concat(pts.map(p => to3(p, u1))));
+    add(0, { pl: polyPlanes(pts, ax).concat(cap).flat(), c, r, h, mat, pat });
+  }
+  const S = {
+    // world = M * local + t（pivotを中心に回す）
+    rot(M, pivot, move) {
+      const p = pivot, v = move || [0, 0, 0];
+      curM = M;
+      curT = [p[0] - (M[0] * p[0] + M[1] * p[1] + M[2] * p[2]) + v[0], p[1] - (M[3] * p[0] + M[4] * p[1] + M[5] * p[2]) + v[1], p[2] - (M[6] * p[0] + M[7] * p[1] + M[8] * p[2]) + v[2]];
+    },
+    end() { curM = null; curT = null; },
+    grp(fn, line) { const g = gid, s = strong; gid = g || ++nid; strong = line || s; fn(); gid = g; strong = s; },
+    line_(fn) { const s = strong; strong = true; fn(); strong = s; }, // 手前の部品に輪郭線を付ける
+    pl(planes, c, r, mat, pat) { add(0, { pl: planes.flat(), c, r, mat, pat }); },
+    box(cx, cy, cz, a, b, c, mat, pat) {
+      const pl = [1, 0, 0, cx + a, -1, 0, 0, -(cx - a), 0, 1, 0, cy + b, 0, -1, 0, -(cy - b), 0, 0, 1, cz + c, 0, 0, -1, -(cz - c)];
+      add(0, { pl, c: [cx, cy, cz], r: Math.hypot(a, b, c), h: [a, b, c], mat, pat });
+    },
+    vpr(z0, z1, pts, mat, pat) { prism(0, z0, z1, pts, mat, pat); },
+    ypr(y0, y1, pts, mat, pat) { prism(1, y0, y1, pts, mat, pat); }, // pts は xz
+    xpr(x0, x1, pts, mat, pat) { prism(2, x0, x1, pts, mat, pat); }, // pts は yz
+    oval(cx, cy, z0, z1, rx, ry, mat, pat) {
+      const pts = [];
+      for (let i = 0; i < 24; i++) { const a = i * Math.PI / 12; pts.push([cx + Math.cos(a) * rx, cy + Math.sin(a) * ry]); }
+      prism(0, z0, z1, pts, mat, pat);
+    },
+    cyl(cx, cy, z0, z1, r0, r1, mat, pat) {
+      add(1, { c: [cx, cy, (z0 + z1) / 2], q: [cx, cy, z0, z1, r0, (r1 - r0) / (z1 - z0)], r: Math.hypot(Math.max(r0, r1), (z1 - z0) / 2), h: [Math.max(r0, r1), Math.max(r0, r1), (z1 - z0) / 2], mat, pat });
+    },
+    // 器：外側の円すい台に、厚みwの壁と高さzfの中身（底）を持たせる
+    tube(cx, cy, z0, z1, r0, r1, w, zf, mat, pat) {
+      add(3, { c: [cx, cy, (z0 + z1) / 2], q: [cx, cy, z0, z1, r0, (r1 - r0) / (z1 - z0), w, zf], h: [Math.max(r0, r1), Math.max(r0, r1), (z1 - z0) / 2], r: Math.hypot(Math.max(r0, r1), (z1 - z0) / 2), mat, pat });
+    },
+    ell(cx, cy, cz, rx, ry, rz, mat, pat) { add(2, { c: [cx, cy, cz], e: [rx, ry, rz], h: [rx, ry, rz], r: Math.max(rx, ry, rz), mat, pat }); },
+    ball(p, r, mat, pat) { S.ell(p[0], p[1], p[2], r, r, r, mat, pat); },
+    chain(pts, r0, r1, mat, pat, step) { // 点列に沿って球を並べる（ひも・手足・しっぽ）
+      const seg = []; let tot = 0;
+      for (let i = 0; i < pts.length - 1; i++) { const l = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1], pts[i + 1][2] - pts[i][2]); seg.push(l); tot += l; }
+      const st = step || Math.max(0.8, Math.min(r0, r1) * 0.7), n = Math.max(1, Math.ceil(tot / st));
+      S.grp(() => {
+        for (let j = 0; j <= n; j++) {
+          let d = tot * j / n, i = 0;
+          while (i < seg.length - 1 && d > seg[i]) { d -= seg[i]; i++; }
+          const k = seg[i] ? Math.min(1, d / seg[i]) : 0, a = pts[i], b = pts[i + 1] || a, r = r0 + (r1 - r0) * j / n;
+          S.ell(a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, r, r, r, typeof mat === "function" ? mat(j / n, j) : mat, pat);
         }
-        if (inside) pt(x, y, typeof c === "function" ? c(x, y) : c);
+      });
+    },
+    // 表面に貼る小さなドット絵（目・口など）。手前の部品に隠れる
+    stamp(p, rows, pal, tol, dx, dy) { const s = scr(p[0], p[1], p[2]); stamps.push([0, s[0] + (dx || 0), s[1] + (dy || 0), s[2] + (tol === undefined ? 4 : tol), rows, pal]); },
+    line(p, q, c, tol) { stamps.push([1, scr(p[0], p[1], p[2]), scr(q[0], q[1], q[2]), c, tol === undefined ? 3 : tol]); },
+    path(pts, c, tol) { for (let i = 1; i < pts.length; i++) S.line(pts[i - 1], pts[i], c, tol); },
+    dot(x, y, c) { sparks.push([x, y, 0, c, 1]); },
+    spark(x, y, r, c) { sparks.push([x, y, r, c || hx("#ffe66d")]); },
+    glint(p, c, dx, dy) { const s = scr(p[0], p[1], p[2]); sparks.push([s[0] + (dx || 0), s[1] + (dy || 0), 0, c || WHITE, 1]); },
+    star(p, r, c) { const s = scr(p[0], p[1], p[2]); S.spark(s[0], s[1], r, c); },
+    tw(f, at, p, c) { const t = (f - at + 48) % 48; if (t < 8) S.star(p, [0, 1, 2, 3, 3, 2, 1, 0][t], c); },
+    steam(p, h, f, seed) {
+      const s = scr(p[0], p[1], p[2]);
+      for (let k = 0; k < h; k++) {
+        if ((k - Math.floor(f / 2) + seed * 5 + 48) % 12 >= 8) continue;
+        const x = Math.round(s[0] + Math.sin(k * 0.5 - f * Math.PI / 12 + seed) * 1.7);
+        mist.push([x, s[1] - k]);
+        if (k < h - 4) mist.push([x + 1, s[1] - k]);
       }
-  }
-  function rbox(cx, cy, hw, hh, r, c) {
-    for (let y = Math.floor(cy - hh); y <= Math.ceil(cy + hh); y++)
-      for (let x = Math.floor(cx - hw); x <= Math.ceil(cx + hw); x++) {
-        const qx = Math.max(Math.abs(x - cx) - (hw - r), 0);
-        const qy = Math.max(Math.abs(y - cy) - (hh - r), 0);
-        if (qx * qx + qy * qy <= r * r) pt(x, y, typeof c === "function" ? c(x, y, (x - cx) / hw, (y - cy) / hh) : c);
+    },
+    puff(x, y, r) { for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) if (Math.abs(i) + Math.abs(j) <= r) mist.push([x + i, y + j]); },
+    scr
+  };
+
+  // 光は左上手前から。上面＝明、左面＝中、右面＝暗
+  let LX = -0.25, LY = 0.5, LZ = 0.8, LL = 1;
+  function shade(l) { return l > 0.93 ? 4 : l > 0.66 ? 3 : l > 0.18 ? 2 : l > -0.42 ? 1 : 0; }
+
+  let hs = 0, hnx = 0, hny = 0, hnz = 0, hlx = 0, hly = 0, hlz = 0, hin = false;
+  function hit(p, X0, Y0) {
+    let ox = X0, oy = Y0, oz = 0, dx = 1, dy = 1, dz = 1;
+    const M = p.M;
+    hin = false;
+    if (M) {
+      const t = p.t, ax = X0 - t[0], ay = Y0 - t[1], az = -t[2];
+      ox = M[0] * ax + M[3] * ay + M[6] * az; oy = M[1] * ax + M[4] * ay + M[7] * az; oz = M[2] * ax + M[5] * ay + M[8] * az;
+      dx = M[0] + M[3] + M[6]; dy = M[1] + M[4] + M[7]; dz = M[2] + M[5] + M[8];
+    }
+    let s;
+    if (p.k === 0) {
+      let lo = -1e9, hi = 1e9, bi = -1;
+      const P = p.pl;
+      let dn = p.dn;
+      if (!dn) { dn = p.dn = new Float64Array(P.length >> 2); for (let i = 0; i < P.length; i += 4) dn[i >> 2] = P[i] * dx + P[i + 1] * dy + P[i + 2] * dz; }
+      for (let i = 0; i < P.length; i += 4) {
+        const den = dn[i >> 2], num = P[i + 3] - (P[i] * ox + P[i + 1] * oy + P[i + 2] * oz);
+        if (den > 1e-9) { const v = num / den; if (v < hi) { hi = v; bi = i; } }
+        else if (den < -1e-9) { const v = num / den; if (v > lo) lo = v; }
+        else if (num < 0) return false;
+        if (hi < lo) return false;
       }
-  }
-  function star(cx, cy, r, c, cCore) {
-    const ri = Math.round(cx), rj = Math.round(cy), rr = Math.round(r);
-    for (let i = -rr; i <= rr; i++) { pt(ri + i, rj, c); pt(ri, rj + i, c); }
-    if (cCore) pt(ri, rj, cCore);
-  }
-  function ramp(arr, v, x, y, amt) {
-    const d = amt ? (bayer(x, y) - 0.5) * amt : 0;
-    return arr[clamp(Math.floor(v * (arr.length - 1) + 0.5 + d), 0, arr.length - 1)];
-  }
-  function tint(abgr, multR, multG, multB, add) {
-    const r = clamp(Math.round((abgr & 255) * multR + add), 18, 255);
-    const g = clamp(Math.round(((abgr >> 8) & 255) * multG + add * 0.92), 14, 255);
-    const b = clamp(Math.round(((abgr >> 16) & 255) * multB + add * 0.72), 26, 255);
-    return (0xff000000 | r | (g << 8) | (b << 16)) >>> 0;
-  }
-  const INK = 0xff261b29; // #291b26 crisp dark iso plum outline
-  function outline() {
-    // True 2:1 isometric projection:
-    // Project front-left wall plane with slope dy = +0.40 * dx, and extrude receding 3D volume
-    // along the true 2:1 isometric depth axis (+1, -0.5) with sunlit Top, mid Left, cool-dark Right faces!
-    const tmp = new Uint32Array(S * S);
-    const kind = new Uint8Array(S * S); // 1=front-left, 2=side-right(dark), 3=top(bright), 4=edge-seam
-    const sxScale = SCALE;
-    const syScale = SCALE;
-    const shearY = 0.42; // classic ~2:1 iso left face angle
-    const offX = S * 0.5 - (W * 0.5) * sxScale - DEPTH * 0.45;
-    const offY = S * 0.5 - (W * 0.5) * syScale + DEPTH * 0.25;
-    // Step 1: Extrude back-to-front along (+dx, -dx/2)
-    for (let k = DEPTH; k >= 1; k--) {
-      const ex = k;
-      const ey = -Math.round(k * 0.5);
-      const isBackRim = k === DEPTH;
-      for (let y = 1; y < W - 1; y++) {
-        const row = y * W;
-        for (let x = 1; x < W - 1; x++) {
-          const v = front[row + x];
-          if (!v) continue;
-          const ox = Math.round(offX + x * sxScale + ex);
-          const oy = Math.round(offY + y * syScale + (x - W * 0.5) * shearY * sxScale + ey);
-          if (ox < 2 || oy < 2 || ox >= S - 2 || oy >= S - 2) continue;
-          const idx = oy * S + ox;
-          // Distinguish upward-facing TOP surface vs receding RIGHT-side shadow wall!
-          const exposedTop = !front[(y - 1) * W + x];
-          const exposedRight = !front[row + x + 1];
-          if (exposedTop) {
-            tmp[idx] = tint(v, 1.12, 1.10, 1.02, 26 + (isBackRim ? -10 : 0));
-            kind[idx] = 3;
-          } else if (exposedRight) {
-            tmp[idx] = tint(v, 0.56, 0.52, 0.68, -4);
-            kind[idx] = 2;
-          } else if (isBackRim) {
-            tmp[idx] = tint(v, 0.64, 0.60, 0.74, -2);
-            kind[idx] = 2;
+      if (bi < 0) return false;
+      s = hi; const l = Math.sqrt(P[bi] * P[bi] + P[bi + 1] * P[bi + 1] + P[bi + 2] * P[bi + 2]); hnx = P[bi] / l; hny = P[bi + 1] / l; hnz = P[bi + 2] / l;
+    } else if (p.k === 1 || p.k === 3) {
+      const q = p.q, ux = ox - q[0], uy = oy - q[1], kk = q[5], w0 = q[4] + kk * (oz - q[2]);
+      const A = dx * dx + dy * dy - kk * kk * dz * dz, B = ux * dx + uy * dy - kk * dz * w0, C = ux * ux + uy * uy - w0 * w0;
+      const D = B * B - A * C;
+      if (D < 0 || A < 1e-9) return false;
+      const sq = Math.sqrt(D), sa = (-B - sq) / A, sb = (-B + sq) / A;
+      let za = (q[2] - oz) / dz, zb = (q[3] - oz) / dz;
+      if (za > zb) { const w = za; za = zb; zb = w; }
+      const lo = sa > za ? sa : za;
+      if (sb >= zb) {
+        if (zb < lo) return false;
+        s = zb; hnx = 0; hny = 0; hnz = dz > 0 ? 1 : -1;
+        if (p.k === 3) {
+          const x = ux + s * dx, y = uy + s * dy, ri = q[4] + kk * (q[3] - q[2]) - q[6];
+          if (x * x + y * y < ri * ri) { // 器の内側
+            hin = true;
+            const v0 = w0 - q[6], Bi = ux * dx + uy * dy - kk * dz * v0, Ci = ux * ux + uy * uy - v0 * v0;
+            const Di = Bi * Bi - A * Ci, wall = Di > 0 ? (-Bi - Math.sqrt(Di)) / A : -1e9, sf = (q[7] - oz) / dz;
+            if (sf >= wall) { s = sf; hnx = 0; hny = 0; hnz = 1; }
+            else {
+              s = wall;
+              const wx = ux + s * dx, wy = uy + s * dy, l = Math.hypot(wx, wy) || 1;
+              hnx = -wx / l; hny = -wy / l; hnz = 0.15;
+            }
           }
         }
+      } else {
+        if (sb < lo) return false;
+        s = sb;
+        const x = ux + s * dx, y = uy + s * dy, r = q[4] + kk * (oz + s * dz - q[2]);
+        const l = Math.sqrt(x * x + y * y + kk * kk * r * r) || 1;
+        hnx = x / l; hny = y / l; hnz = -kk * r / l;
       }
+    } else {
+      const c = p.c, e = p.e, rx = e[0], ry = e[1], rz = e[2];
+      const x = (ox - c[0]) / rx, y = (oy - c[1]) / ry, z = (oz - c[2]) / rz, ex = dx / rx, ey = dy / ry, ez = dz / rz;
+      const A = ex * ex + ey * ey + ez * ez, B = x * ex + y * ey + z * ez, C = x * x + y * y + z * z - 1, D = B * B - A * C;
+      if (D < 0) return false;
+      s = (-B + Math.sqrt(D)) / A;
+      const nx = (x + s * ex) / rx, ny = (y + s * ey) / ry, nz = (z + s * ez) / rz, l = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+      hnx = nx / l; hny = ny / l; hnz = nz / l;
     }
-    // Step 2: Paint crisp front-left isometric wall plane!
-    for (let y = 1; y < W - 1; y++) {
-      const row = y * W;
-      for (let x = 1; x < W - 1; x++) {
-        const v = front[row + x];
-        if (!v) continue;
-        const ox = Math.round(offX + x * sxScale);
-        const oy = Math.round(offY + y * syScale + (x - W * 0.5) * shearY * sxScale);
-        if (ox < 2 || oy < 2 || ox >= S - 2 || oy >= S - 2) continue;
-        const idx = oy * S + ox;
-        // Subtle crisp corner bevel line separating front-left face from sunlit top & shaded right
-        const topEdge = !front[(y - 1) * W + x];
-        const rightEdge = !front[row + x + 1];
-        if (topEdge) {
-          tmp[idx] = tint(v, 1.08, 1.06, 1.02, 16);
-          kind[idx] = 1;
-        } else if (rightEdge) {
-          tmp[idx] = tint(v, 0.78, 0.74, 0.86, 0);
-          kind[idx] = 4;
-        } else {
-          tmp[idx] = v;
-          kind[idx] = 1;
-        }
-      }
-    }
-    // Step 3: Fill tiny 1px rounding gaps caused by shear resampling without blurring
-    const fill = tmp.slice();
-    for (let y = 2; y < S - 2; y++) {
-      const row = y * S;
-      for (let x = 2; x < S - 2; x++) {
-        const i = row + x;
-        if (fill[i]) continue;
-        const l = fill[i - 1], r = fill[i + 1], u = fill[i - S], d = fill[i + S];
-        if ((l && r) || (u && d)) {
-          tmp[i] = l || u || r || d;
-        }
-      }
-    }
-    // Step 4: Copy pixels + crisp 1px dark plum outer silhouette outline
-    for (let y = 1; y < S - 1; y++) {
-      const row = y * S;
-      for (let x = 1; x < S - 1; x++) {
-        const i = row + x;
-        if (tmp[i]) px[i] = tmp[i];
-        else if (tmp[i - 1] || tmp[i + 1] || tmp[i - S] || tmp[i + S]) px[i] = INK;
-      }
-    }
+    hs = s; hlx = ox + s * dx; hly = oy + s * dy; hlz = oz + s * dz;
+    return true;
   }
-  const drawFrame = function(frame) {
-      const t = (frame % 48) / 48;
-      const cx = 36, topY = 20, botY = 62;
-      // Clear straw peeking out upper-right
-      cap(39, 32, 49, 9, 2.2, 2.2, (x, y, s, d, rx) => rx < 0 ? 'g3' : 'g1');
-      // Tapered clear glass tumbler filled with golden honey-yuzu iced tea!
-      for (let y = topY; y <= botY; y++) {
-        const q = (y - topY) / (botY - topY);
-        const hw = 16.5 - q * 3.0;
-        for (let x = Math.floor(cx - hw); x <= Math.ceil(cx + hw); x++) {
-          const u = (x - cx) / hw;
-          if (y > botY - 4) { pt(x, y, u < 0 ? 'g3' : 'g0'); continue; }
-          if (Math.abs(u) > 0.88) { pt(x, y, u < 0 ? 'g3' : 'g0'); continue; }
-          const surf = 26 + Math.sin(u * 2.5 - t * Math.PI * 2) * 1.0;
-          if (y < surf) { pt(x, y, u < -0.45 ? 'g3' : 'g2'); continue; }
-          pt(x, y, ramp(['t0', 't1', 't2', 't3'], clamp(0.65 - u * 0.32 - (y - surf) * 0.015, 0, 1), x, y, 0.1));
+
+  function put(x, y, c) { if (x >= 1 && y >= 1 && x < size - 1 && y < size - 1) buf[y * size + x] = c; }
+  function render(t) {
+    prims = []; sparks = []; stamps = []; mist = []; curM = null; curT = null; nid = 0; gid = 0; strong = false;
+    build(t, S);
+    const lx = MIRROR ? LY : LX, ly = MIRROR ? LX : LY;
+    LL = Math.hypot(LX, LY, LZ);
+    col.fill(0); dep.fill(-1e9); oid.fill(0); hard.fill(0); buf.fill(0);
+    for (const p of prims) p.far = p.bc[0] + p.bc[1] + p.bc[2] + p.r * 1.75;
+    prims.sort((a, b) => b.far - a.far);
+    for (const p of prims) {
+      const bx = OX + K * (p.bc[0] - p.bc[1]), by = OY + K * ((p.bc[0] + p.bc[1]) * 0.5 - p.bc[2]);
+      let rx = K * p.r * 1.4143 + 1, ry = K * p.r * 1.2248 + 1;
+      if (p.h) {
+        let a = p.h[0], b = p.h[1], c = p.h[2];
+        const m = p.M;
+        if (m) {
+          const u = a, v = b, w = c;
+          a = Math.abs(m[0]) * u + Math.abs(m[1]) * v + Math.abs(m[2]) * w;
+          b = Math.abs(m[3]) * u + Math.abs(m[4]) * v + Math.abs(m[5]) * w;
+          c = Math.abs(m[6]) * u + Math.abs(m[7]) * v + Math.abs(m[8]) * w;
+        }
+        rx = Math.min(rx, K * (a + b) + 1); ry = Math.min(ry, K * ((a + b) * 0.5 + c) + 1);
+      }
+      const xa = Math.max(2, Math.floor(bx - rx)), xb = Math.min(size - 3, Math.ceil(bx + rx));
+      const ya = Math.max(2, Math.floor(by - ry)), yb = Math.min(size - 3, Math.ceil(by + ry));
+      const M = p.M, far = p.bc[0] + p.bc[1] + p.bc[2] + p.r * 1.75; // これより手前が描かれた点は計算を省く
+      for (let y = ya; y <= yb; y++) {
+        for (let x = xa; x <= xb; x++) {
+          const sx = (x + 0.5 - OX) / K, sy = (y + 0.5 - OY) / K;
+          const X0 = sy + sx * 0.5, Y0 = sy - sx * 0.5;
+          if (dep[y * size + x] >= far || !hit(p, X0, Y0)) continue;
+          const i = y * size + x, dv = X0 + Y0 + 3 * hs;
+          if (dv <= dep[i]) continue;
+          let nx = hnx, ny = hny, nz = hnz;
+          if (M) { nx = M[0] * hnx + M[1] * hny + M[2] * hnz; ny = M[3] * hnx + M[4] * hny + M[5] * hnz; nz = M[6] * hnx + M[7] * hny + M[8] * hnz; }
+          let r = p.mat;
+          if (p.pat) { r = p.pat(hlx, hly, hlz, hin, hnz); if (!r) continue; }
+          dep[i] = dv; oid[i] = p.id; hard[i] = p.s ? 1 : 0;
+          col[i] = r[shade((nx * lx + ny * ly + nz * LZ) / LL)];
+          lin[i] = r[0];
         }
       }
-      // Bright yellow floating yuzu citrus slice wheel with pale segments!
-      const bob = Math.sin(t * Math.PI * 2) * 1.6;
-      oval(cx - 2, 34 + bob, 9.2, 7.2, (x, y, u, v) => {
-        const r = Math.hypot(u, v);
-        if (r > 0.82) return 'y1';
-        if (r > 0.7) return 'y2';
-        const a = Math.atan2(v, u);
-        if (Math.abs(Math.sin(a * 4)) < 0.12) return 'y2';
-        return 't2';
-      });
-      // Translucent floating ice cube & sparkling rising fizz bubbles!
-      rotOval(cx + 6, 46 - bob, 4.5, 4.0, 0.3, (x, y, u, v) => (u + v < -0.4) ? 'g3' : 'g2');
-      for (let i = 0; i < 4; i++) {
-        const u = (t + i * 0.25) % 1;
-        disc(cx - 9 + i * 6, 56 - u * 26, 1.3, 't3');
+    }
+    // 立体どうしの境目に濃い線を入れる
+    const near = [-1, 1, -size, size];
+    for (let y = 1; y < size - 1; y++) {
+      for (let x = 1; x < size - 1; x++) {
+        const i = y * size + x;
+        if (!col[i]) continue;
+        let c = col[i];
+        for (let k = 0; k < 4; k++) {
+          const j = i + near[k];
+          if (col[j] && oid[j] !== oid[i] && dep[j] > dep[i] + (hard[j] ? 0.6 : 7)) { c = lin[j]; break; }
+        }
+        buf[i] = c;
       }
-      // Glass mouth rim + specular streak
-      oval(cx, topY, 17, 4.2, (x, y, u, v) => Math.abs(v) > 0.55 ? (v > 0 ? 'g3' : 'g1') : 'g2');
-      line(23, 28, 25, 56, 'g3', 1.5);
-      outline('K');
-    };
-  return function(frame = 0) {
-    px.fill(0);
-    front.fill(0);
-    drawFrame(frame | 0);
+    }
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const i = y * size + x;
+        if (col[i]) continue;
+        if ((x > 0 && col[i - 1]) || (x < size - 1 && col[i + 1]) || (y > 0 && col[i - size]) || (y < size - 1 && col[i + size])) buf[i] = OUT;
+      }
+    }
+    for (const s of stamps) {
+      if (s[0] === 0) {
+        const rows = s[4], w = rows[0].length, h = rows.length;
+        for (let j = 0; j < h; j++) for (let k = 0; k < w; k++) {
+          const ch = rows[j][k];
+          if (ch === ".") continue;
+          const x = s[1] - (w >> 1) + k, y = s[2] - (h >> 1) + j, i = y * size + x;
+          if (col[i] && dep[i] <= s[3]) put(x, y, s[5][ch]);
+        }
+      } else {
+        const a = s[1], b = s[2], n = Math.max(Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1]), 1);
+        for (let k = 0; k <= n; k++) {
+          const x = Math.round(a[0] + (b[0] - a[0]) * k / n), y = Math.round(a[1] + (b[1] - a[1]) * k / n);
+          if (!col[y * size + x] || dep[y * size + x] <= a[2] + (b[2] - a[2]) * k / n + s[4]) put(x, y, s[3]);
+        }
+      }
+    }
+    for (const m of mist) {
+      for (const d of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const x = m[0] + d[0], y = m[1] + d[1];
+        if (!buf[y * size + x]) put(x, y, MISTL);
+      }
+    }
+    for (const m of mist) put(m[0], m[1], MIST);
+    for (const q of sparks) {
+      const r = q[2];
+      if (q[4]) { put(q[0], q[1], q[3]); continue; }
+      put(q[0], q[1], WHITE);
+      for (let k = 1; k <= r; k++) {
+        const c = k === r ? q[3] : WHITE;
+        put(q[0] - k, q[1], c); put(q[0] + k, q[1], c); put(q[0], q[1] - k, c); put(q[0], q[1] + k, c);
+      }
+    }
+    if (MIRROR) {
+      for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) px[y * size + x] = buf[y * size + size - 1 - x];
+    } else px.set(buf);
     ctx.putImageData(img, 0, 0);
-    return cv;
+  }
+
+
+  const TAU = Math.PI * 2;
+  // 八面体の結晶（面ごとに明暗がつく）
+  function gem(S, x, y, z, rx, ry, rz, mat, pat) {
+    const pl = [];
+    for (const i of [-1, 1]) for (const j of [-1, 1]) for (const k of [-1, 1]) {
+      const a = i / rx, b = j / ry, c = k / rz;
+      pl.push([a, b, c, 1 + a * x + b * y + c * z]);
+    }
+    S.pl(pl, [x, y, z], Math.max(rx, ry, rz), mat, pat);
+  }
+  function circle(n, r, fn) {
+    const p = [];
+    for (let i = 0; i < n; i++) p.push(fn(Math.cos(i / n * TAU) * r, Math.sin(i / n * TAU) * r));
+    return p;
+  }
+
+OY = 59; K = 0.91;
+const glass = ramp("#cfeaf6", 0.4), glassL = ramp("#f4fdff", 0.15), tea = ramp("#f0a81c", 0.45), teaL = ramp("#ffcb45", 0.3), teaD = ramp("#c47c10", 0.45);
+const rind = ramp("#f8c414", 0.35), pith = ramp("#fff6c8", 0.2), pulp = ramp("#ffe45a", 0.25), ice = ramp("#fff1c0", 0.3), bubble = flat("#fff8d8"), straw = ramp("#4ea86a", 0.5), coaster = ramp("#b0743c", 0.5), mint = ramp("#56a844", 0.5), coasterL = ramp("#dca468", 0.4);
+const R = 17;
+// 輪切り：中心からのずれ(u, v)を受け取り、色を返す
+function slice(u, v, r) {
+  const d = Math.sqrt(u * u + v * v);
+  if (d > r) return null;
+  if (d > r - 1.3) return rind;
+  if (d > r - 2.5 || d < 1.2) return pith;
+  const a = ((Math.atan2(v, u) % (TAU / 7)) + TAU / 7) % (TAU / 7);
+  return a * d < 1 ? pith : pulp;
+}
+function build(t, S) {
+  const p = t / 48 * TAU, v1 = Math.sin(p) * 2, v2 = Math.sin(p + 2.2) * 2;
+  S.cyl(0, 0, 0, 2.4, 21, 21, coaster, (x, y, z) => { const r = Math.sqrt(x * x + y * y); return (z > 2 && r > 18.6 && r < 19.8) ? coasterL : coaster; });
+  const Z0 = 2.4, Z1 = 46, LV = 39;
+  S.tube(0, 0, Z0, Z1, R - 2.5, R, 1.6, LV, glass, (x, y, z, inside, nz) => {
+    const r = Math.sqrt(x * x + y * y), a = Math.atan2(y, x);
+    if (inside) {
+      if (nz > 0.9) return (Math.sin(x * 0.5 + p * 2) + Math.sin(y * 0.6 - p * 2) > 1.1) ? pulp : teaL;
+      return glass;
+    }
+    if (nz > 0.9) return glassL;
+    if (Math.abs(a - 1.92) < 0.075 && z > 8 && z < 38) return glassL;
+    if (Math.abs(a + 0.34) < 0.06 && z > 10) return glassL;
+    if (z > LV + 1.2) return glass;
+    if (z > LV - 0.6) return pulp;
+    if (z < 6) return glassL;
+    // 正面のゆず
+    let c = slice((a - 1.2) * R, z - 17 - v1, 8.6);
+    if (c) return c;
+    c = slice((a - 0.25) * R, z - 30 - v2, 7.4);
+    if (c) return c;
+    // 泡
+    const u = a * R;
+    for (let k = 0; k < 7; k++) {
+      const bz = 7 + ((t * (k % 2 ? 2 : 1) * 0.667 + k * 9.3) % 32);
+      const bu = -8 + ((k * 11.7) % 44);
+      const du = u - bu - Math.sin(bz * 0.6) * 0.8, dz = z - bz;
+      if (du * du + dz * dz < (k % 3 ? 1.1 : 2.4)) return bubble;
+    }
+    if (z > 31) return teaL;
+    if (z < 14) return teaD;
+    return tea;
+  });
+  // 縁
+  S.grp(() => S.chain(circle(40, R - 0.5, (c, s) => [c, s, Z1 + 0.3]).concat([[R - 0.5, 0, Z1 + 0.3]]), 1.1, 1.1, glassL, null, 1.6), true);
+  // 氷
+  for (const [x, y, k, a] of [[-6, -4, 0, 0.4], [6, 2, 2.1, -0.5], [-3, 8, 4.2, 0.9]]) {
+    const z = LV + 1.4 + Math.sin(p + k) * 1.8;
+    S.rot(mul(Rz(a + Math.sin(p + k) * 0.15), Rx(0.18)), [x, y, z]);
+    S.line_(() => S.box(x, y, z, 4.2, 4.2, 3.8, ice, (px0, py0, pz0) => (px0 - x > 2.6 && pz0 - z > 2.2) || (py0 - y > 2.8 && pz0 - z > 2.4) ? glassL : ice));
+    S.end();
+  }
+  // ストロー
+  S.line_(() => S.chain([[2, -6, LV], [7, -11, 52], [11, -14, 58]], 1.7, 1.7, straw, null, 1));
+  // 縁にさした輪切り
+  S.line_(() => S.ypr(12.4, 15, circle(22, 10, (c, s) => [-10 + c, Z1 + 3 + s]), rind, (x, y, z) => slice(x + 10, z - Z1 - 3, 10.1) || rind));
+  S.line_(() => S.ell(5, 4, LV + 6, 4, 2.4, 1.4, mint));
+  S.tw(t, 12, [-15, 9, 34]);
+  S.tw(t, 36, [14, 10, 20]);
+}
+
+  const cache = [];
+  return function(frame = 0) {
+    const t = ((Math.floor(frame) % N) + N) % N;
+    if (cache[t]) { px.set(cache[t]); ctx.putImageData(img, 0, 0); }
+    else { render(t); cache[t] = px.slice(); }
+    return canvas;
   };
 })();
 return iced_yuzu_honey_tea_iso;
