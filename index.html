@@ -1617,9 +1617,10 @@ function renderStaticText() {
     b.setAttribute("aria-pressed", !compareMode && activeStyle === st.key);
     b.innerHTML = `<span>${st[lang]}</span>${count ? `<small>${count}</small>` : ""}`;
     b.onclick = () => {
+      const firstIndex = page * currentPerPage();
       compareMode = false;
       activeStyle = st.key;
-      page = 0;
+      page = Math.floor(firstIndex / currentPerPage());
       renderStaticText();
       applyFilter();
     };
@@ -2770,12 +2771,19 @@ $("#backToCatalog").onclick = () => { location.hash = "#home"; };
 $("#goHome").onclick = e => { if (location.hash === "#showcase") { e.preventDefault(); location.hash = "#home"; } };
 window.addEventListener("hashchange", syncRoute);
 
-$("#compareBtn").onclick = () => { compareMode = !compareMode; page = 0; renderStaticText(); applyFilter(); };
+$("#compareBtn").onclick = () => {
+  const firstIndex = page * currentPerPage();
+  compareMode = !compareMode;
+  page = Math.floor(firstIndex / currentPerPage());
+  renderStaticText();
+  applyFilter();
+};
 $("#perPageSelect").onchange = e => {
+  const firstIndex = page * currentPerPage();
   const v = Number(e.target.value);
   if (compareMode) cmpPerPage = v;
   else { gridPerPage = v; localStorage.setItem("pg_perpage", String(v)); }
-  page = 0;
+  page = Math.floor(firstIndex / currentPerPage());
   renderPage();
 };
 $("#orderSelect").onchange = e => { sortOrder = e.target.value; page = 0; applyFilter(); };
