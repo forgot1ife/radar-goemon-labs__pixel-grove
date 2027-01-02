@@ -16,6 +16,18 @@
 // }
 window.pixelShowcase([
   {
+    title: "霧境の旅人",
+    titleEn: "Kiri no Tabibito",
+    url: "https://customan.jp/kiri-no-tabibito/",
+    type: "game",
+    description: "左右の選択だけで霧の迷宮を探索する無料ブラウザRPG（公開β）。装備を集めながら1/256の星の宝やRUSH演出に挑めます。61種類の16bitドット絵（アニメーション含む）が使われています。",
+    descriptionEn: "A free browser RPG (public beta) where you explore a misty labyrinth with simple left-or-right choices, collecting gear while hunting a 1/256 star treasure and RUSH mode. Features 61 animated and still 16-bit sprites from Pixel Grove.",
+    author: "@cstm_ai",
+    authorUrl: "https://x.com/cstm_ai",
+    styles: ["16bit"],
+    date: "2027-01-01"
+  },
+  {
     title: "Pixel Grove ガチャ",
     titleEn: "Pixel Grove Gacha",
     url: "https://wakame.dev/pixel-grove-gacha/",
